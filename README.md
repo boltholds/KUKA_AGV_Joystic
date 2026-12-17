@@ -62,13 +62,39 @@ Subscribed ROS topics: `status`, `base_control_status`, `battery`, `localizer_po
 
 This integration targets the previously inspected KUKA ROS 2 Foxy container; a live test with the actual robot is still required. For connection errors, check the SSH fingerprint, Docker access, namespace and the error text under the SSH controls. No mode or map change is needed for reading.
 
+## Motor lab (isolated simulation)
+
+The `MotorController` is a local command model. The `SimulatedPublisher` is an
+in-memory test sink with a bounded 200-frame history, with **no ROS publisher,
+network transport or hardware output**. The simulation runs even with SSH and MQTT
+disconnected. No vendor command fields are guessed.
+
+- Hold Space + WASD, or press and drag the joystick pad, to enable simulation input.
+  Release the deadman, press Escape, use **Stop simulation**, or leave the active
+  window to set the simulated output to zero. **Reset simulation / center** also resets
+  the simulated trajectory.
+- The worker runs independently of Tk at approximately 20 Hz. If GUI input heartbeats
+  stop for 250 ms, the simulated output is set to zero; input must be released before
+  it can become active again. This is a desktop simulation watchdog, not a safety-rated
+  or real-time controller. Operating-system scheduling can delay it.
+- Simulation limits: 0.30 m/s linear, 0.80 rad/s angular, 0.40 m/s² linear ramp and
+  1.20 rad/s² angular ramp. These are illustrative values for the virtual model only,
+  not verified settings for physical motion. Release/watchdog stop immediately in the
+  model and does not simulate physical braking distance.
+- Open **Motor lab** to compare requested and limited simulated velocities, inspect the
+  latest local command frames, and separately see reported KUKA wheel speeds and
+  currents from the existing read-only ROS 2 status subscription. Vendor wheel fields
+  retain raw names and units. Old samples are labeled stale.
+- A physical motor transport remains unimplemented pending verified semantics,
+  approved enable/stop behavior and a manufacturer-supported commissioning procedure.
+
 ## Self-test
 
 ```powershell
 .\.venv\Scripts\python.exe kuka_joystick.py --self-test
 ```
 
-The self-test checks joystick normalization, simulated kinematics, topic filtering, JSON parsing, unavailable fields, timestamp freshness and retained messages using synthetic telemetry. ROS tests cover message parsing, freshness, namespace validation and subscription-only bridge construction. The GUI, SSH connection and live ROS/MQTT data require separate testing.
+The self-test checks joystick normalization, simulated kinematics, topic filtering, JSON parsing, unavailable fields, timestamp freshness and retained messages using synthetic telemetry. ROS tests cover message parsing, freshness, namespace validation and subscription-only bridge construction. Motor controller tests cover limits, acceleration, deadman, invalid inputs, stale input, watchdog recovery, worker timing and bounded logs. The GUI, SSH connection and live ROS/MQTT data require separate testing.
 
 ## Integration roadmap
 
