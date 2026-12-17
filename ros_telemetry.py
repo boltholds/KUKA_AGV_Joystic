@@ -25,7 +25,9 @@ def remote_command(namespace):
         "export NAV_PREFIX=/catkin_ws/install/nav_interfaces && "
         'export AMENT_PREFIX_PATH="$NAV_PREFIX:${AMENT_PREFIX_PATH:-}" && '
         'export PYTHONPATH="$NAV_PREFIX/lib/python3.8/site-packages:/catkin_ws/host/usr/lib/python/dist-packages:${PYTHONPATH:-}" && '
-        'export LD_LIBRARY_PATH="$NAV_PREFIX/lib:${LD_LIBRARY_PATH:-}" && '
+        # KUKA bind-mounts the host ARM64 libraries under these paths.
+        # Keep the native ROS paths first; libpython3.8 is on the host mount.
+        'export LD_LIBRARY_PATH="$NAV_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}:/catkin_ws/host/usr/lib/linux-gnu:/catkin_ws/host/lib/linux-gnu" && '
         "exec python3 -u -c " + shlex.quote(source) + " " + shlex.quote(namespace)
     )
     # Use existing permissions only; never prompt for sudo or change sudoers.
