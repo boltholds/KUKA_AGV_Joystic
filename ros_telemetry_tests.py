@@ -1,8 +1,9 @@
 """Offline diagnostic tests, no network or ROS runtime required."""
+from array import array
 import json
 import unittest
 from ros_telemetry import DEFAULT_NS, parse_line, remote_command, summary
-from ros_telemetry_bridge import clean
+from ros_telemetry_bridge import clean, message_to_json
 from kuka_joystick import display
 
 
@@ -46,7 +47,32 @@ class ROSTelemetryTests(unittest.TestCase):
         cmd = remote_command(DEFAULT_NS)
         self.assertIn("/catkin_ws/host/usr/lib/linux-gnu", cmd)
         self.assertIn("/catkin_ws/host/lib/linux-gnu", cmd)
+        self.assertIn("/catkin_ws/host/usr/lib/linux-gnu/blas", cmd)
+        self.assertIn("/catkin_ws/host/usr/lib/linux-gnu/lapack", cmd)
         self.assertIn("${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}", cmd)
+
+    def test_ros_serializer_without_numpy(self):
+        class FakeMessage:
+            def __init__(self, **fields):
+                self.__dict__.update(fields)
+
+            def get_fields_and_field_types(self):
+                return {name: "test" for name in self.__dict__}
+
+        class ArrayLike:
+            def tolist(self):
+                return [1.0, float("nan")]
+
+        data = FakeMessage(
+            ok=False, battery=0, pose=FakeMessage(x=2.5), values=array("i", [1, 2]),
+            raw=b"\x00\xff", fixed=ArrayLike()
+        )
+        self.assertEqual(message_to_json(data), {
+            "ok": False, "battery": 0, "pose": {"x": 2.5}, "values": [1, 2],
+            "raw": [0, 255], "fixed": [1.0, None]
+        })
+        with self.assertRaises(TypeError):
+            message_to_json(object())
 
     def test_clean_nonfinite(self):
         self.assertEqual(clean({"v": [float("inf"), 0]}), {"v": [None, 0]})
