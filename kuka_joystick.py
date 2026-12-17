@@ -4,7 +4,8 @@ import math
 import queue
 import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, simpledialog
+from ros_telemetry import SSHReader, DEFAULT_NS, TOPICS as ROS_TOPICS, summary as ros_summary
 from datetime import datetime, timezone
 
 NS = "uagv/v2/kuka/"
@@ -120,7 +121,7 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("KUKA Lab | Joystick simulator")
-        root.geometry("1100x810")
+        root.geometry("1200x900")
         root.minsize(850, 680)
         root.configure(bg="#101820")
         self.bg, self.panel, self.fg, self.accent = "#101820", "#1a2734", "#e7eef6", "#65d6b1"
@@ -132,6 +133,14 @@ class App:
         self.events = queue.Queue(maxsize=256)
         self.generation = 0
         self.messages = {}
+        self.ros_messages = {}
+        self.ros_events = queue.Queue(maxsize=256)
+        self.ros_generation = 0
+        self.ros_reader = None
+        self.ros_status = tk.StringVar(value="ROS 2 disconnected")
+        self.ssh_host = tk.StringVar(value="192.168.1.208")
+        self.ssh_user = tk.StringVar(value="kuka")
+        self.ros_ns = tk.StringVar(value=DEFAULT_NS)
         self.keys = set()
         self.drag = False
         self.xy = (0., 0.)
@@ -141,14 +150,14 @@ class App:
         self.max_v = tk.DoubleVar(value=.2)
         self.max_w = tk.DoubleVar(value=.5)
         self.status = tk.StringVar(value="Disconnected")
-        self.host = tk.StringVar(value="127.0.0.1")
-        self.serial = tk.StringVar(value="")
+        self.host = tk.StringVar(value="192.168.1.208")
+        self.serial = tk.StringVar(value="1591131")
         self.user = tk.StringVar()
         self.password = tk.StringVar()
         top = tk.Frame(root,bg=self.bg)
         top.pack(fill="x",padx=20,pady=(15,5))
         self.label(top,"KUKA LAB",self.bg,19).pack(side="left")
-        self.label(top,"SIMULATION ONLY  •  MQTT READ ONLY",self.bg,11,self.accent).pack(side="right")
+        self.label(top,"SIMULATION ONLY  •  TELEMETRY READ ONLY",self.bg,11,self.accent).pack(side="right")
         cfg = tk.Frame(root,bg=self.panel)
         cfg.pack(fill="x",padx=20,pady=8,ipady=8)
         for i,(name,var,width) in enumerate((("Broker",self.host,17),("Serial",self.serial,13),("User (optional)",self.user,13),("Password",self.password,13))):
@@ -156,6 +165,14 @@ class App:
             ttk.Entry(cfg,textvariable=var,width=width,show="*" if i==3 else "").grid(row=1,column=i,padx=8,sticky="ew")
         ttk.Button(cfg,text="Connect / subscribe",command=self.connect).grid(row=1,column=4,padx=8)
         ttk.Button(cfg,text="Disconnect",command=self.disconnect).grid(row=1,column=5,padx=8)
+        ssh = tk.Frame(root,bg=self.panel)
+        ssh.pack(fill="x",padx=20,pady=(0,8),ipady=6)
+        for i,(name,var,width) in enumerate((("Robot SSH host",self.ssh_host,17),("SSH user",self.ssh_user,12),("ROS namespace",self.ros_ns,32))):
+            self.label(ssh,name,self.panel,10).grid(row=0,column=i,padx=8,sticky="w")
+            ttk.Entry(ssh,textvariable=var,width=width).grid(row=1,column=i,padx=8,sticky="ew")
+        ttk.Button(ssh,text="Connect ROS 2",command=self.connect_ros).grid(row=1,column=3,padx=8)
+        ttk.Button(ssh,text="Disconnect ROS 2",command=self.disconnect_ros).grid(row=1,column=4,padx=8)
+        tk.Label(ssh,textvariable=self.ros_status,bg=self.panel,fg=self.accent,anchor="w",wraplength=1050,justify="left").grid(row=2,column=0,columnspan=5,padx=8,sticky="w")
         body = tk.Frame(root,bg=self.bg); body.pack(fill="both",expand=True,padx=20,pady=8)
         left = tk.Frame(body,bg=self.panel); left.pack(side="left",fill="both",expand=True,padx=(0,8))
         right = tk.Frame(body,bg=self.panel); right.pack(side="right",fill="both",expand=True,padx=(8,0))
@@ -175,14 +192,23 @@ class App:
         self.label(right,"Simulated trajectory — not robot pose",self.panel,14).pack(pady=(12,5))
         self.map = tk.Canvas(right,width=410,height=225,bg="#111e29",highlightthickness=0)
         self.map.pack(fill="both",expand=True,padx=10,pady=5)
-        self.label(right,"VDA 5050 telemetry",self.panel,13).pack(anchor="w",padx=10)
+        self.label(right,"Robot telemetry (MQTT / ROS 2)",self.panel,13).pack(anchor="w",padx=10)
         tk.Label(right,textvariable=self.status,bg=self.panel,fg=self.accent,anchor="w").pack(fill="x",padx=10)
         self.label(right,"Reported data only — not a safety indicator",self.panel,10).pack(anchor="w",padx=10)
         notebook=ttk.Notebook(right)
         notebook.pack(fill="both",expand=True,padx=10,pady=(5,12))
         summary,raw=ttk.Frame(notebook),ttk.Frame(notebook)
-        notebook.add(summary,text="Reported state")
-        notebook.add(raw,text="Raw JSON")
+        ros,ros_raw=ttk.Frame(notebook),ttk.Frame(notebook)
+        notebook.add(ros,text="ROS 2 state")
+        notebook.add(ros_raw,text="ROS 2 JSON")
+        notebook.add(summary,text="VDA state")
+        notebook.add(raw,text="VDA JSON")
+        self.ros_text=self.text_view(ros)
+        ros_bar=ttk.Frame(ros_raw); ros_bar.pack(fill="x",padx=4,pady=4)
+        self.ros_topic=tk.StringVar(value="status")
+        ttk.Combobox(ros_bar,textvariable=self.ros_topic,values=list(ROS_TOPICS),state="readonly",width=24).pack(side="left")
+        ttk.Button(ros_bar,text="Copy JSON",command=self.copy_ros_json).pack(side="right")
+        self.ros_raw=self.text_view(ros_raw)
         self.telemetry=self.text_view(summary)
         toolbar=ttk.Frame(raw); toolbar.pack(fill="x",padx=4,pady=4)
         self.raw_topic=tk.StringVar(value="state")
@@ -222,6 +248,37 @@ class App:
         if record:
             self.root.clipboard_clear()
             self.root.clipboard_append(json.dumps(record[0],ensure_ascii=False,indent=2))
+
+    def copy_ros_json(self):
+        record=self.ros_messages.get(self.ros_topic.get())
+        if record:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(json.dumps(record[0],ensure_ascii=False,indent=2))
+
+    def connect_ros(self):
+        host,user,ns=self.ssh_host.get().strip(),self.ssh_user.get().strip(),self.ros_ns.get().strip()
+        if not host or not user or not ns:
+            self.ros_status.set("Enter SSH host, user and ROS namespace")
+            return
+        password=simpledialog.askstring("Robot SSH", "SSH password (blank for existing key / agent):",show="*",parent=self.root)
+        if password is None:
+            return
+        self.disconnect_ros()
+        g=self.ros_generation
+        def offer(kind,payload):
+            try: self.ros_events.put_nowait((g,kind,payload))
+            except queue.Full: pass
+        self.ros_reader=SSHReader(host,user,password,ns,offer)
+        self.ros_status.set("Connecting SSH…")
+        self.ros_reader.start()
+
+    def disconnect_ros(self):
+        self.ros_generation+=1
+        if self.ros_reader:
+            self.ros_reader.close()
+            self.ros_reader=None
+        self.ros_messages.clear()
+        self.ros_status.set("ROS 2 disconnected")
 
     def clear_input(self):
         self.keys.clear(); self.drag=False; self.xy=(0.,0.)
@@ -294,6 +351,7 @@ class App:
         self.messages.clear()
         self.status.set("Disconnected")
     def close(self):
+        self.disconnect_ros()
         self.disconnect()
         self.root.destroy()
     def tick(self):
@@ -307,6 +365,18 @@ class App:
                 self.status.set(v)
             elif k=="status": self.status.set(v)
             elif k=="message": self.messages[v[0]]=v[1:]
+        for _ in range(100):
+            try: g,k,v=self.ros_events.get_nowait()
+            except queue.Empty: break
+            if g!=self.ros_generation: continue
+            if k=="ended":
+                self.ros_messages.clear()
+                self.ros_status.set("ROS 2 disconnected: "+v)
+                self.ros_reader=None
+            elif k=="status": self.ros_status.set(v)
+            elif k=="sample":
+                self.ros_messages[v[0]]=v[1:]
+                self.ros_status.set("ROS 2 subscribed — read only; see sample age")
         x,y=self.input_axes()
         v=y*self.max_v.get(); w=-x*self.max_w.get()
         self.pose=step(self.pose,v,w,dt)
@@ -338,6 +408,9 @@ class App:
         c.create_text(10,10,text=f"SIM  x={X:.2f}   y={Y:.2f}   θ={A:.2f}",anchor="nw",fill=self.fg)
         if now-self.last_render >= .5:
             self.last_render=now
+            self.replace_text(self.ros_text,ros_summary(self.ros_messages,now,display))
+            ros_record=self.ros_messages.get(self.ros_topic.get())
+            self.replace_text(self.ros_raw,json.dumps(ros_record[0],ensure_ascii=False,indent=2) if ros_record else "No JSON received for this topic.")
             self.replace_text(self.telemetry,telemetry_summary(self.messages,now,datetime.now(timezone.utc)))
             record=self.messages.get(self.raw_topic.get())
             self.replace_text(self.raw_text,json.dumps(record[0],ensure_ascii=False,indent=2) if record else "No JSON received for this topic.")
@@ -353,7 +426,9 @@ if __name__=="__main__":
         print("Simulation checks passed.")
         import unittest
         from telemetry_tests import TelemetryTests
-        result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(TelemetryTests))
+        from ros_telemetry_tests import ROSTelemetryTests
+        suite=unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromTestCase(cls) for cls in (TelemetryTests,ROSTelemetryTests)])
+        result=unittest.TextTestRunner(verbosity=2).run(suite)
         sys.exit(not result.wasSuccessful())
     else:
         App(tk.Tk())
