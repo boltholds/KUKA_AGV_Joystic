@@ -1,8 +1,8 @@
 # KUKA AGV Joystick
 
-Python/Tkinter desktop prototype for testing differential-drive joystick input and observing VDA 5050 MQTT telemetry.
+Python/Tkinter desktop prototype for testing differential-drive joystick input and observing VDA 5050 MQTT and native ROS 2 telemetry over SSH.
 
-**Motion is simulated only.** The MQTT client subscribes to messages and does not publish orders, velocity commands or instant actions. This prototype is not a safety controller or a replacement for an approved manual control device.
+**Motion is simulated only.** Both telemetry clients are read-only: the MQTT client subscribes, and the temporary ROS 2 reader only subscribes to diagnostic topics. No orders, velocity commands or instant actions are published. This prototype is not a safety controller or a replacement for an approved manual control device.
 
 ## Windows 11
 
@@ -20,8 +20,8 @@ Enter the broker address and numeric robot serial number. Optional MQTT credenti
 - Release the mouse or Space to center input.
 - Reset simulation to clear the virtual trajectory.
 - Connect to the broker to observe VDA connection, state, visualization and factsheet topics. The broker subscription status is separate from the robot's reported connection state.
-- The **Reported state** tab shows operating mode, battery, position, velocity, localization, order/node IDs, diagnostic safety fields and errors when provided. Missing fields are shown as unknown.
-- The **Raw JSON** tab exposes the complete latest parsed object for each selected topic; **Copy JSON** copies it without dropping vendor-specific fields.
+- The **VDA state** tab shows operating mode, battery, position, velocity, localization, order/node IDs, diagnostic safety fields and errors when provided. Missing fields are shown as unknown.
+- The **VDA JSON** tab exposes the complete latest parsed object for each selected topic; **Copy JSON** copies it without dropping vendor-specific fields.
 - Retained messages are labeled separately. State older than 75 seconds and visualization older than 5 seconds are marked stale based on receipt time or source timestamp. These display-only thresholds are configurable in the source; they are not safety timeouts. Connection is a last-reported event, not an independent heartbeat. The local PC must have an accurate clock for source timestamp checks.
 - No motion message is sent. Simulated trajectory and reported robot position are separate.
 
@@ -33,7 +33,34 @@ With Mosquitto CLI installed, run in Windows CMD (replace the examples with your
 mosquitto_sub -h BROKER_IP -p 1883 -t "uagv/v2/kuka/ROBOT_SERIAL/state" -C 1 -W 65
 ```
 
-The topic layout and field extraction support the observed KUKA VDA 5050 1.1-style interface; raw payloads are preserved as parsed JSON. The 65-second wait accommodates a 30-second state reporting period. A timeout does not imply that the robot is offline. Do not send an order to force a state response.
+The topic layout and field extraction accommodate the observed KUKA v2 topics with 1.1 and 2.0 payloads; raw payloads are preserved as parsed JSON. The 65-second wait accommodates a 30-second state reporting period. A timeout does not imply that the robot is offline. Do not send an order to force a state response.
+
+## Native ROS 2 telemetry over SSH
+
+The Windows application does not need ROS 2, WSL or a server installed on the robot.
+It launches a temporary Python subscriber inside the existing `ros2runtime` Docker container.
+The executable source is sent through SSH; no robot configuration or persistent service is modified.
+
+1. From Windows PowerShell, check the robot's SSH host key against its trusted fingerprint before accepting it:
+   ```powershell
+   ssh kuka@192.168.1.208
+   ```
+   This records the key in the Windows OpenSSH known_hosts file. The application rejects unknown or changed host keys.
+2. In that SSH session, check whether you already have permission to access the container:
+   ```bash
+   docker inspect ros2runtime >/dev/null && echo Docker_OK
+   ```
+   If ordinary Docker access is unavailable, the application can use existing passwordless `sudo -n docker` permission. If neither works, report the error; do not modify sudoers or Docker group membership just for this prototype. Exit the SSH session.
+3. Pull the latest version, install requirements, and run the joystick. Enter the SSH host, user and ROS namespace. Defaults match this particular development robot:
+   - SSH: `kuka@192.168.1.208`
+   - Domain: `42`
+   - Namespace: `/nsid_9c_04_b6_38_05_87`
+4. Click **Connect ROS 2**. Enter the SSH password, or leave it blank if your existing SSH key/agent is configured. The password is not saved. MQTT and ROS can be connected independently.
+5. The **ROS 2 state** tab shows reported mode, readiness, diagnostic safety flags, position, velocity, controller status, localization, battery fields and application status. **ROS 2 JSON** shows the full received message for each topic; copy it to troubleshoot vendor-specific schemas.
+
+Subscribed ROS topics: `status`, `base_control_status`, `battery`, `localizer_pose`, `app_running_status`. The bridge uses best-effort/volatile subscriptions and sends new samples up to twice per second. It expires on SSH input closure or loss of the client heartbeat (12 seconds). Data age is based on callback receipt and local reception; source sensor timestamps are not independently validated. Stale data is marked and the cache is cleared on disconnect. The diagnostic flags are not safety-rated. Coordinates may be invalid while localization is false. Battery fields are displayed with firmware-native names until their schema is confirmed.
+
+This integration targets the previously inspected KUKA ROS 2 Foxy container; a live test with the actual robot is still required. For connection errors, check the SSH fingerprint, Docker access, namespace and the error text under the SSH controls. No mode or map change is needed for reading.
 
 ## Self-test
 
@@ -41,7 +68,7 @@ The topic layout and field extraction support the observed KUKA VDA 5050 1.1-sty
 .\.venv\Scripts\python.exe kuka_joystick.py --self-test
 ```
 
-The self-test checks joystick normalization, simulated kinematics, topic filtering, JSON parsing, unavailable fields, timestamp freshness and retained messages using synthetic telemetry. The GUI and live MQTT connection require separate testing.
+The self-test checks joystick normalization, simulated kinematics, topic filtering, JSON parsing, unavailable fields, timestamp freshness and retained messages using synthetic telemetry. ROS tests cover message parsing, freshness, namespace validation and subscription-only bridge construction. The GUI, SSH connection and live ROS/MQTT data require separate testing.
 
 ## Integration roadmap
 
