@@ -5,9 +5,106 @@ import queue
 import time
 import tkinter as tk
 from tkinter import ttk
+from datetime import datetime, timezone
 
 NS = "uagv/v2/kuka/"
 TOPICS = ("connection", "state", "visualization", "factsheet")
+
+# KUKA reports state every 30 s; use a generous display-only stale threshold.
+STALE_AFTER = {"state": 75, "visualization": 5}
+
+def decode_telemetry(topic, payload, serial):
+    """Accept only telemetry from the selected robot. Never interpret as commands."""
+    prefix = NS + serial + "/"
+    if not topic.startswith(prefix) or len(payload) > 2_000_000:
+        return None
+    kind = topic[len(prefix):]
+    if kind not in TOPICS:
+        return None
+    try:
+        data = json.loads(payload)
+    except (ValueError, UnicodeError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if "serialNumber" in data and str(data["serialNumber"]) != serial:
+        return None
+    return kind, data
+
+def field(data, name):
+    return data.get(name) if isinstance(data, dict) else None
+
+def display(value, unit=""):
+    if value is None:
+        return "—"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and not math.isfinite(value):
+            return "—"
+        return f"{value:.3f}".rstrip("0").rstrip(".") + unit if isinstance(value, float) else str(value) + unit
+    if isinstance(value, str):
+        return value.replace("\n", " ")[:200] + unit
+    return "—"
+
+def freshness(kind, data, retained, received, now, wall_now):
+    age = max(0, now - received)
+    if retained:
+        return f"RETAINED · received {age:.0f}s ago; not live"
+    limit = STALE_AFTER.get(kind)
+    if limit is None:
+        return f"last report received {age:.0f}s ago"
+    try:
+        stamp = data.get("timestamp")
+        if not isinstance(stamp, str):
+            raise ValueError("missing timestamp")
+        stamp = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            raise ValueError("missing timezone")
+        source_age = (wall_now - stamp).total_seconds()
+    except (ValueError, TypeError, OverflowError):
+        return f"received {age:.0f}s ago · timestamp unverified" + (" · STALE" if age > limit else "")
+    if age > limit or source_age > limit:
+        return f"STALE · received {age:.0f}s ago"
+    if source_age < -10:
+        return f"received {age:.0f}s ago · source clock ahead"
+    return f"received {age:.0f}s ago"
+
+def telemetry_summary(messages, now, wall_now):
+    lines = []
+    for kind in TOPICS:
+        if kind not in messages:
+            lines.append(f"{kind}: waiting for data")
+            continue
+        data, retained, received = messages[kind]
+        lines.append(f"{kind}: {freshness(kind, data, retained, received, now, wall_now)}")
+        lines.append(f"  source time: {display(data.get('timestamp'))}")
+        if kind == "connection":
+            lines.append(f"  reported connection: {display(data.get('connectionState'))}")
+            lines.append(f"  protocol: {display(data.get('version'))}")
+        if kind in ("state", "visualization"):
+            pos, vel = data.get("agvPosition"), data.get("velocity")
+            lines.append(f"  position: x={display(field(pos, 'x'))}  y={display(field(pos, 'y'))} m")
+            lines.append(f"  heading: {display(field(pos, 'theta'), ' rad')} | map: {display(field(pos, 'mapId'))}")
+            lines.append(f"  localized: {display(field(pos, 'positionInitialized'))}")
+            lines.append(f"  velocity: vx={display(field(vel, 'vx'))}  vy={display(field(vel, 'vy'))} m/s")
+            lines.append(f"  angular: {display(field(vel, 'omega'), ' rad/s')}")
+        if kind == "state":
+            battery, safety = data.get("batteryState"), data.get("safetyState")
+            lines.append(f"  mode: {display(data.get('operatingMode'))} | driving: {display(data.get('driving'))}")
+            lines.append(f"  paused: {display(data.get('paused'))}")
+            lines.append(f"  battery: {display(field(battery, 'batteryCharge'), '%')} | charging: {display(field(battery, 'charging'))}")
+            lines.append(f"  voltage: {display(field(battery, 'batteryVoltage'), ' V')}")
+            lines.append(f"  reported E-stop: {display(field(safety, 'eStop'))}")
+            lines.append(f"  reported field violation: {display(field(safety, 'fieldViolation'))}")
+            lines.append(f"  order: {display(data.get('orderId'))} | node: {display(data.get('lastNodeId'))}")
+            errors = data.get("errors")
+            lines.append(f"  errors: {len(errors) if isinstance(errors, list) else '—'}")
+            if isinstance(errors, list):
+                for error in errors[:20]:
+                    lines.append(f"    {display(field(error, 'errorLevel'))}: {display(field(error, 'errorType'))} {display(field(error, 'errorDescription'))}")
+        lines.append("")
+    return "\n".join(lines).rstrip()
 
 def axes(x, y):
     length = max(1.0, math.hypot(x, y))
@@ -23,8 +120,8 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("KUKA Lab | Joystick simulator")
-        root.geometry("1000x670")
-        root.minsize(850, 600)
+        root.geometry("1100x810")
+        root.minsize(850, 680)
         root.configure(bg="#101820")
         self.bg, self.panel, self.fg, self.accent = "#101820", "#1a2734", "#e7eef6", "#65d6b1"
         style = ttk.Style(root)
@@ -80,8 +177,20 @@ class App:
         self.map.pack(fill="both",expand=True,padx=10,pady=5)
         self.label(right,"VDA 5050 telemetry",self.panel,13).pack(anchor="w",padx=10)
         tk.Label(right,textvariable=self.status,bg=self.panel,fg=self.accent,anchor="w").pack(fill="x",padx=10)
-        self.telemetry = tk.Label(right,bg=self.panel,fg=self.fg,justify="left",anchor="nw",font=("Consolas",10),wraplength=390)
-        self.telemetry.pack(fill="x",padx=10,pady=(5,12))
+        self.label(right,"Reported data only — not a safety indicator",self.panel,10).pack(anchor="w",padx=10)
+        notebook=ttk.Notebook(right)
+        notebook.pack(fill="both",expand=True,padx=10,pady=(5,12))
+        summary,raw=ttk.Frame(notebook),ttk.Frame(notebook)
+        notebook.add(summary,text="Reported state")
+        notebook.add(raw,text="Raw JSON")
+        self.telemetry=self.text_view(summary)
+        toolbar=ttk.Frame(raw); toolbar.pack(fill="x",padx=4,pady=4)
+        self.raw_topic=tk.StringVar(value="state")
+        ttk.Combobox(toolbar,textvariable=self.raw_topic,values=TOPICS,state="readonly",width=15).pack(side="left")
+        ttk.Button(toolbar,text="Copy JSON",command=self.copy_json).pack(side="right")
+        self.raw_text=self.text_view(raw)
+        self.rendered={}
+        self.last_render=-1.0
         root.bind("<KeyPress>",self.keydown)
         root.bind("<KeyRelease>",self.keyup)
         root.bind("<FocusOut>",lambda e:self.clear_input() if e.widget is root else None)
@@ -90,6 +199,29 @@ class App:
 
     def label(self,parent,text,bg,size,fg=None):
         return tk.Label(parent,text=text,bg=bg,fg=fg or self.fg,font=("Segoe UI",size))
+
+    def text_view(self,parent):
+        frame=ttk.Frame(parent); frame.pack(fill="both",expand=True)
+        widget=tk.Text(frame,bg="#111e29",fg=self.fg,font=("Consolas",10),wrap="word",height=12,relief="flat",state="disabled")
+        scroll=ttk.Scrollbar(frame,command=widget.yview)
+        widget.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right",fill="y"); widget.pack(side="left",fill="both",expand=True)
+        return widget
+
+    def replace_text(self,widget,value):
+        if self.rendered.get(widget)==value:
+            return
+        position=widget.yview()[0]
+        widget.configure(state="normal"); widget.delete("1.0","end")
+        widget.insert("1.0",value); widget.configure(state="disabled")
+        widget.yview_moveto(position)
+        self.rendered[widget]=value
+
+    def copy_json(self):
+        record=self.messages.get(self.raw_topic.get())
+        if record:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(json.dumps(record[0],ensure_ascii=False,indent=2))
 
     def clear_input(self):
         self.keys.clear(); self.drag=False; self.xy=(0.,0.)
@@ -120,7 +252,7 @@ class App:
             import paho.mqtt.client as mqtt
             host=self.host.get().strip()
             serial=self.serial.get().strip()
-            if not host or not serial.isdecimal(): raise ValueError("Check host and serial")
+            if not host or not serial.isascii() or not serial.isdecimal(): raise ValueError("Check host and serial")
             g=self.generation
             client=mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,protocol=mqtt.MQTTv311)
             if self.user.get(): client.username_pw_set(self.user.get(),self.password.get())
@@ -128,18 +260,23 @@ class App:
             def on_connect(c,u,flags,reason,properties):
                 if reason.is_failure:
                     self.offer(g,"status",f"Connection rejected: {reason}"); return
-                c.subscribe([(prefix+t,0) for t in TOPICS])
-                self.offer(g,"status","Broker connected — read only")
+                self.offer(g,"session","Broker connected — subscribing")
+                result,_=c.subscribe([(prefix+t,0) for t in TOPICS])
+                if result != mqtt.MQTT_ERR_SUCCESS:
+                    self.offer(g,"status",f"Subscription request failed: {result}")
+            def on_subscribe(c,u,mid,reasons,properties):
+                denied=[str(reason) for reason in reasons if reason.is_failure]
+                self.offer(g,"status","Subscription rejected: "+", ".join(denied) if denied else "MQTT subscribed — read only")
             def on_disconnect(c,u,flags,reason,properties):
-                self.offer(g,"status",f"Disconnected: {reason}")
+                self.offer(g,"session",f"Disconnected: {reason}")
             def on_message(c,u,m):
-                if len(m.payload)>2_000_000: return
-                try: data=json.loads(m.payload)
-                except (ValueError,UnicodeError): return
-                if isinstance(data,dict):
-                    self.offer(g,"message",(m.topic.rsplit("/",1)[-1],data,m.retain,time.monotonic()))
+                decoded=decode_telemetry(m.topic,m.payload,serial)
+                if decoded is not None:
+                    kind,data=decoded
+                    self.offer(g,"message",(kind,data,m.retain,time.monotonic()))
             client.on_connect=on_connect
             client.on_disconnect=on_disconnect
+            client.on_subscribe=on_subscribe
             client.on_message=on_message
             client.on_connect_fail=lambda c,u:self.offer(g,"status","Broker unavailable — retrying")
             self.client=client
@@ -165,8 +302,11 @@ class App:
             try: g,k,v=self.events.get_nowait()
             except queue.Empty: break
             if g!=self.generation: continue
-            if k=="status": self.status.set(v)
-            else: self.messages[v[0]]=v[1:]
+            if k=="session":
+                self.messages.clear()
+                self.status.set(v)
+            elif k=="status": self.status.set(v)
+            elif k=="message": self.messages[v[0]]=v[1:]
         x,y=self.input_axes()
         v=y*self.max_v.get(); w=-x*self.max_w.get()
         self.pose=step(self.pose,v,w,dt)
@@ -196,21 +336,11 @@ class App:
             pts.extend((cx+(a*math.cos(A)-b*math.sin(A))*scale,cy-(a*math.sin(A)+b*math.cos(A))*scale))
         c.create_polygon(*pts,fill="#f3b568",outline="")
         c.create_text(10,10,text=f"SIM  x={X:.2f}   y={Y:.2f}   θ={A:.2f}",anchor="nw",fill=self.fg)
-        lines=[]
-        for t in ("connection","state","visualization","factsheet"):
-            if t not in self.messages:
-                lines.append(f"{t}: no data"); continue
-            d,r,ts=self.messages[t]
-            label="retained" if r else f"received {now-ts:.0f}s ago"
-            if t=="connection": lines.append(f"{t}: {d.get('connectionState','?')} ({label})")
-            elif t=="state":
-                lines.append(f"state: {d.get('operatingMode','?')} ({label})")
-                battery=d.get("batteryState") or {}
-                if isinstance(battery,dict): lines.append(f"battery: {battery.get('batteryCharge','?')}%  driving: {d.get('driving','?')}")
-                errors=d.get('errors')
-                lines.append(f"errors: {len(errors) if isinstance(errors,list) else '?'}")
-            else: lines.append(f"{t}: {label}")
-        self.telemetry.config(text="\n".join(lines))
+        if now-self.last_render >= .5:
+            self.last_render=now
+            self.replace_text(self.telemetry,telemetry_summary(self.messages,now,datetime.now(timezone.utc)))
+            record=self.messages.get(self.raw_topic.get())
+            self.replace_text(self.raw_text,json.dumps(record[0],ensure_ascii=False,indent=2) if record else "No JSON received for this topic.")
         self.root.after(50,self.tick)
 
 if __name__=="__main__":
@@ -221,6 +351,10 @@ if __name__=="__main__":
         assert step((0,0,0),0,0,.1)==(0,0,0)
         assert abs(step((0,0,0),.2,0,1)[0]-.2)<1e-9
         print("Simulation checks passed.")
+        import unittest
+        from telemetry_tests import TelemetryTests
+        result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(TelemetryTests))
+        sys.exit(not result.wasSuccessful())
     else:
         App(tk.Tk())
         tk.mainloop()
