@@ -42,5 +42,11 @@ class ROSTelemetryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             remote_command("/bad; touch file")
 
+    def test_kuka_host_library_paths(self):
+        cmd = remote_command(DEFAULT_NS)
+        self.assertIn("/catkin_ws/host/usr/lib/linux-gnu", cmd)
+        self.assertIn("/catkin_ws/host/lib/linux-gnu", cmd)
+        self.assertIn("${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}", cmd)
+
     def test_clean_nonfinite(self):
         self.assertEqual(clean({"v": [float("inf"), 0]}), {"v": [None, 0]})
