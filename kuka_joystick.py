@@ -5,6 +5,7 @@ import queue
 import time
 import tkinter as tk
 from tkinter import ttk, simpledialog
+from motor_controller import MotorController, SimulationWorker
 from ros_telemetry import SSHReader, DEFAULT_NS, TOPICS as ROS_TOPICS, summary as ros_summary
 from datetime import datetime, timezone
 
@@ -144,6 +145,9 @@ class App:
         self.keys = set()
         self.drag = False
         self.xy = (0., 0.)
+        self.motor = MotorController()
+        self.motor_worker = SimulationWorker(self.motor)
+        self.motor_worker.start()
         self.pose = (0., 0., 0.)
         self.path = [(0., 0.)]
         self.last = time.monotonic()
@@ -177,7 +181,7 @@ class App:
         left = tk.Frame(body,bg=self.panel); left.pack(side="left",fill="both",expand=True,padx=(0,8))
         right = tk.Frame(body,bg=self.panel); right.pack(side="right",fill="both",expand=True,padx=(8,0))
         self.label(left,"Virtual joystick",self.panel,15).pack(pady=(12,3))
-        self.label(left,"Hold SPACE + WASD, or drag the pad",self.panel,10).pack()
+        self.label(left,"Hold SPACE + WASD, or hold and drag the pad",self.panel,10).pack()
         self.pad = tk.Canvas(left,width=270,height=250,bg=self.panel,highlightthickness=0)
         self.pad.pack(pady=5)
         self.pad.bind("<ButtonPress-1>",self.press)
@@ -185,6 +189,8 @@ class App:
         root.bind("<ButtonRelease-1>",self.release)
         self.pad.bind("<Leave>",lambda e:self.release(e))
         self.value = self.label(left,"",self.panel,12,self.accent); self.value.pack()
+        self.motor_state = self.label(left,"",self.panel,10); self.motor_state.pack()
+        ttk.Button(left,text="Stop simulation",command=self.clear_input).pack(pady=(5,0))
         for name,var,minv,maxv in (("Sim linear (m/s)",self.max_v,.05,.3),("Sim angular (rad/s)",self.max_w,.1,.8)):
             self.label(left,name,self.panel,10).pack()
             tk.Scale(left,from_=minv,to=maxv,resolution=.05,orient="horizontal",variable=var,bg=self.panel,fg=self.fg,highlightthickness=0,length=200).pack()
@@ -199,6 +205,9 @@ class App:
         notebook.pack(fill="both",expand=True,padx=10,pady=(5,12))
         summary,raw=ttk.Frame(notebook),ttk.Frame(notebook)
         ros,ros_raw=ttk.Frame(notebook),ttk.Frame(notebook)
+        motor_tab=ttk.Frame(notebook)
+        notebook.add(motor_tab,text="Motor lab")
+        self.motor_text=self.text_view(motor_tab)
         notebook.add(ros,text="ROS 2 state")
         notebook.add(ros_raw,text="ROS 2 JSON")
         notebook.add(summary,text="VDA state")
@@ -219,7 +228,8 @@ class App:
         self.last_render=-1.0
         root.bind("<KeyPress>",self.keydown)
         root.bind("<KeyRelease>",self.keyup)
-        root.bind("<FocusOut>",lambda e:self.clear_input() if e.widget is root else None)
+        root.bind("<FocusOut>",lambda e:root.after_idle(self.check_focus))
+        root.bind("<Unmap>",lambda e:self.clear_input() if e.widget is root else None)
         root.protocol("WM_DELETE_WINDOW",self.close)
         self.tick()
 
@@ -280,8 +290,16 @@ class App:
         self.ros_messages.clear()
         self.ros_status.set("ROS 2 disconnected")
 
+    def check_focus(self):
+        focus=self.root.focus_get()
+        if (focus is None or focus.winfo_toplevel() is not self.root
+                or isinstance(focus,(tk.Entry,ttk.Entry,ttk.Combobox,tk.Text))):
+            if self.keys or self.drag:
+                self.clear_input()
+
     def clear_input(self):
         self.keys.clear(); self.drag=False; self.xy=(0.,0.)
+        self.motor.stop("input released")
     def reset(self):
         self.clear_input(); self.pose=(0.,0.,0.); self.path=[(0.,0.)]
     def press(self,e):
@@ -289,12 +307,16 @@ class App:
     def move(self,e):
         if self.drag: self.xy=axes((e.x-135)/95,(125-e.y)/95)
     def release(self,e=None):
-        self.drag=False; self.xy=(0.,0.)
+        if self.drag:
+            self.clear_input()
     def keydown(self,e):
-        if isinstance(e.widget,(tk.Entry,ttk.Entry)): return
+        if isinstance(e.widget,(tk.Entry,ttk.Entry,ttk.Combobox,tk.Text)): return
         if e.keysym=="Escape": self.clear_input(); return
         self.keys.add(e.keysym.lower())
-    def keyup(self,e): self.keys.discard(e.keysym.lower())
+    def keyup(self,e):
+        self.keys.discard(e.keysym.lower())
+        if e.keysym.lower()=="space" and not self.drag:
+            self.motor.submit(0,0,False)
     def input_axes(self):
         if self.drag: return self.xy
         if "space" not in self.keys: return 0.,0.
@@ -351,9 +373,40 @@ class App:
         self.messages.clear()
         self.status.set("Disconnected")
     def close(self):
+        self.motor_worker.close()
         self.disconnect_ros()
         self.disconnect()
         self.root.destroy()
+    def motor_summary(self,history,now):
+        frame=history[-1]
+        lines=[
+            "LOCAL SIMULATION — no command leaves this application",
+            f"State: {frame.state}",
+            f"Requested v={frame.target_v:+.3f} m/s  w={frame.target_w:+.3f} rad/s",
+            f"Output    v={frame.v:+.3f} m/s  w={frame.w:+.3f} rad/s",
+            f"Limits: {self.motor.max_v:.2f} m/s, {self.motor.max_w:.2f} rad/s",
+            f"Ramp: {self.motor.acceleration:.2f} m/s², {self.motor.angular_acceleration:.2f} rad/s²",
+            f"Input watchdog: {self.motor.timeout*1000:.0f} ms (simulation only)",
+            "",
+            "REAL KUKA — ROS 2 reported wheel telemetry, read only",
+        ]
+        record=self.ros_messages.get("status")
+        if record:
+            data,received=record
+            age=max(0,now-received)
+            lines.append(f"Sample age: {age:.1f}s" + (" — STALE" if age>5 else ""))
+            for key in ("left_cmd_speed","right_cmd_speed","left_speed","right_speed",
+                        "left_current","right_current","fused_v","fused_w","motor_enabled"):
+                lines.append(f"  {key}: {display(data.get(key))}")
+        else:
+            lines.append("Waiting for ROS 2 status")
+        lines.extend(["","LOCAL COMMAND LOG (latest 12 frames)",
+                      "   seq       target v/w          output v/w       state"])
+        for item in history[-12:]:
+            lines.append(f"{item.sequence:6d}  {item.target_v:+.2f}/{item.target_w:+.2f}   "
+                         f"{item.v:+.2f}/{item.w:+.2f}   {item.state}")
+        return "\n".join(lines)
+
     def tick(self):
         now=time.monotonic(); dt=min(now-self.last,.1); self.last=now
         for _ in range(100):
@@ -377,9 +430,15 @@ class App:
             elif k=="sample":
                 self.ros_messages[v[0]]=v[1:]
                 self.ros_status.set("ROS 2 subscribed — read only; see sample age")
+        self.check_focus()
         x,y=self.input_axes()
-        v=y*self.max_v.get(); w=-x*self.max_w.get()
+        deadman=self.drag or "space" in self.keys
+        self.motor.submit(y*self.max_v.get(),-x*self.max_w.get(),deadman)
+        history=self.motor.snapshot()
+        command=history[-1]
+        v,w=command.v,command.w
         self.pose=step(self.pose,v,w,dt)
+        self.motor_state.config(text=f"SIM: {command.state}")
         if math.hypot(self.pose[0]-self.path[-1][0],self.pose[1]-self.path[-1][1])>.015:
             self.path.append(self.pose[:2]); self.path=self.path[-1500:]
         self.pad.delete("all")
@@ -408,6 +467,7 @@ class App:
         c.create_text(10,10,text=f"SIM  x={X:.2f}   y={Y:.2f}   θ={A:.2f}",anchor="nw",fill=self.fg)
         if now-self.last_render >= .5:
             self.last_render=now
+            self.replace_text(self.motor_text,self.motor_summary(history,now))
             self.replace_text(self.ros_text,ros_summary(self.ros_messages,now,display))
             ros_record=self.ros_messages.get(self.ros_topic.get())
             self.replace_text(self.ros_raw,json.dumps(ros_record[0],ensure_ascii=False,indent=2) if ros_record else "No JSON received for this topic.")
@@ -427,7 +487,8 @@ if __name__=="__main__":
         import unittest
         from telemetry_tests import TelemetryTests
         from ros_telemetry_tests import ROSTelemetryTests
-        suite=unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromTestCase(cls) for cls in (TelemetryTests,ROSTelemetryTests)])
+        from motor_controller_tests import MotorControllerTests
+        suite=unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromTestCase(cls) for cls in (TelemetryTests,ROSTelemetryTests,MotorControllerTests)])
         result=unittest.TextTestRunner(verbosity=2).run(suite)
         sys.exit(not result.wasSuccessful())
     else:
