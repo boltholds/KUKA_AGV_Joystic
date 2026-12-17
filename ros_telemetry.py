@@ -27,7 +27,12 @@ def remote_command(namespace):
         'export PYTHONPATH="$NAV_PREFIX/lib/python3.8/site-packages:/catkin_ws/host/usr/lib/python/dist-packages:${PYTHONPATH:-}" && '
         # KUKA bind-mounts the host ARM64 libraries under these paths.
         # Keep the native ROS paths first; libpython3.8 is on the host mount.
-        'export LD_LIBRARY_PATH="$NAV_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}:/catkin_ws/host/usr/lib/linux-gnu:/catkin_ws/host/lib/linux-gnu" && '
+        'export LD_LIBRARY_PATH="$NAV_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}'
+        ':/catkin_ws/host/usr/lib/linux-gnu:/catkin_ws/host/lib/linux-gnu'
+        ':/catkin_ws/host/usr/lib/linux-gnu/blas:/catkin_ws/host/usr/lib/linux-gnu/lapack'
+        ':/catkin_ws/host/usr/lib/linux-gnu/openblas-pthread'
+        ':/catkin_ws/host/usr/lib/linux-gnu/openblas-serial'
+        ':/catkin_ws/host/usr/lib/linux-gnu/openblas-openmp" && '
         "exec python3 -u -c " + shlex.quote(source) + " " + shlex.quote(namespace)
     )
     # Use existing permissions only; never prompt for sudo or change sudoers.
