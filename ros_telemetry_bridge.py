@@ -1,4 +1,5 @@
 """Runs inside the existing ROS 2 container. Subscriptions only; no robot commands."""
+from array import array
 import json
 import math
 import sys
@@ -25,6 +26,22 @@ def clean(value):
     return value
 
 
+def message_to_json(value):
+    """Walk generated ROS messages without importing rosidl's NumPy converter."""
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return clean(value)
+    fields = getattr(value, "get_fields_and_field_types", None)
+    if callable(fields):
+        return {name: message_to_json(getattr(value, name)) for name in fields()}
+    if isinstance(value, (list, tuple, array, bytes, bytearray)):
+        return [message_to_json(item) for item in value]
+    # Some generated fixed-length ROS arrays use NumPy. No NumPy import here.
+    tolist = getattr(value, "tolist", None)
+    if callable(tolist):
+        return message_to_json(tolist())
+    raise TypeError("Unsupported ROS field type: " + type(value).__name__)
+
+
 def emit(record):
     print(PREFIX + json.dumps(clean(record), allow_nan=False, separators=(",", ":")), flush=True)
 
@@ -32,7 +49,6 @@ def emit(record):
 def main():
     import rclpy
     from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
-    from rosidl_runtime_py.convert import message_to_ordereddict
     from nav_interfaces import msg
 
     # End the temporary reader if the SSH client stops sending heartbeats.
@@ -75,7 +91,7 @@ def main():
                 for kind, (received, message) in list(pending.items()):
                     del pending[kind]
                     try:
-                        data = message_to_ordereddict(message)
+                        data = message_to_json(message)
                         emit({"type": "sample", "topic": kind, "data": data,
                               "sample_age": max(0, now - received)})
                     except (TypeError, ValueError, OverflowError) as exc:
