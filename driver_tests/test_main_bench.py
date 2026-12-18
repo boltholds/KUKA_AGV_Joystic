@@ -52,6 +52,42 @@ class MainBenchSessionTests(unittest.TestCase):
         self.assertIsNone(s.held.current()); self.assertIsNone(s.active_key)
         self.assertFalse(s.begin('A',True))
 
+    def test_normal_release_rearms_without_replaying_direction(self):
+        s=MainBenchSession(); s.busy=True; s.ready_until=time.monotonic()+10
+        self.assertTrue(s.begin('W',True))
+        s.release()
+        self.assertTrue(s.held.was_released())
+        self.assertFalse(s.begin('D',True))
+        for line in ('PULSE_ATTEMPTED forward; ZERO_SENT; operator released',
+                     'REST_REPORTED — verify physically','Remote exit: 0'):
+            s.events.put(('log',line))
+        s.events.put(('done',None)); s.poll()
+        self.assertTrue(s.rearmable)
+        with patch('main_bench.threading.Thread'):
+            self.assertTrue(s.start(Mock(is_ready=Mock(return_value=True)),rearm=True))
+        self.assertTrue(s.intent.empty()); self.assertFalse(s.go.is_set())
+        self.assertFalse(s.begin('D',True))
+        s.events.put(('ready',time.monotonic()+10)); s.poll()
+        self.assertTrue(s.begin('D',True))
+
+    def test_no_rearm_on_timeout_or_fault_or_missing_rest(self):
+        for normal,outcome,rest,exit_code in (
+                (True,'input released / lease expired',True,0),
+                (False,'operator released',True,0),
+                (True,'operator released',False,0),
+                (True,'operator released',True,1)):
+            with self.subTest(normal=normal,outcome=outcome,rest=rest,exit_code=exit_code):
+                s=MainBenchSession(); s.busy=True; s.ready_until=time.monotonic()+10
+                s.begin('W',True)
+                if normal: s.release()
+                else: s.stop()
+                s.events.put(('log','PULSE_ATTEMPTED forward; ZERO_SENT; '+outcome))
+                if rest: s.events.put(('log','REST_REPORTED'))
+                s.events.put(('log','Remote exit: '+str(exit_code)))
+                s.events.put(('done',None)); s.poll()
+                self.assertFalse(s.rearmable)
+                self.assertFalse(s.start(Mock(is_ready=Mock(return_value=True)),rearm=True))
+
     def test_start_reuses_continuous_transport_only(self):
         s=MainBenchSession()
         with patch('main_bench.threading.Thread') as thread:
@@ -80,15 +116,15 @@ class MainPadRouteTests(unittest.TestCase):
 
     def test_neutral_or_direction_change_drops_input(self):
         session=Mock(active_key='W')
-        app=SimpleNamespace(real_mode=lambda:True,drag=True,real_session=session,clear_input=Mock())
+        app=SimpleNamespace(real_mode=lambda:True,drag=True,real_session=session,release_real_input=Mock())
         App.move(app,SimpleNamespace(x=135,y=125))
-        app.clear_input.assert_called_once(); session.begin.assert_not_called()
+        app.release_real_input.assert_called_once(); session.begin.assert_not_called()
 
     def test_real_key_release_stops(self):
         app=SimpleNamespace(real_mode=lambda:True,real_pressed={'w'},real_mouse=False,
-            real_session=Mock(active_key='W'),clear_input=Mock())
+            real_session=Mock(active_key='W'),release_real_input=Mock())
         App.keyup(app,SimpleNamespace(keysym='w'))
-        app.clear_input.assert_called_once()
+        app.release_real_input.assert_called_once()
 
     def test_prepare_uses_connected_reader_without_password(self):
         reader=Mock()

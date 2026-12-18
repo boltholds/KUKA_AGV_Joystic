@@ -23,17 +23,30 @@ class MainBenchSession:
         self.status='Not prepared'
         self.error=None
         self.active_key=None
+        self.rearmable=False
+        self.normal_release=False
+        self.rest_reported=False
+        self.release_reported=False
+        self.exit_code=None
 
-    def start(self,reader):
-        if self.busy or reader is None or not reader.is_ready():
+    def start(self,reader, *, rearm=False):
+        if self.busy or (rearm and not self.rearmable) or reader is None or not reader.is_ready():
             return False
         self.busy=True
         self.ready_until=0.
         self.held.stop(); self.active_key=None
         self.events=queue.Queue(); self.intent=queue.Queue(maxsize=1)
         self.go=threading.Event(); self.cancel=threading.Event()
-        self.log.clear()
+        if not rearm:
+            self.log.clear()
+        else:
+            self.log.append('--- Fresh preflight for next input ---')
         self.error=None
+        self.rearmable=False
+        self.normal_release=False
+        self.rest_reported=False
+        self.release_reported=False
+        self.exit_code=None
         self.status='Preparing — no motion sent'
         threading.Thread(target=worker,args=(reader,'continuous',self.events,self.go,self.cancel,self.intent,self.held),daemon=True).start()
         return True
@@ -52,6 +65,8 @@ class MainBenchSession:
         return True
 
     def stop(self,reason=None):
+        self.normal_release=False
+        self.rearmable=False
         self.held.stop(); self.active_key=None
         if self.busy:
             if not self.go.is_set():
@@ -60,6 +75,14 @@ class MainBenchSession:
                 self.status=reason or 'Preparation cancelled'
             else:
                 self.status=reason or 'Stop requested — wait for robot feedback'
+
+    def release(self):
+        if self.active_key and self.go.is_set() and self.held.release():
+            self.active_key=None
+            self.normal_release=True
+            self.status='Stopping — wait for READY, then press new direction'
+        elif self.active_key:
+            self.stop('Stale input — prepare again')
 
     def refresh(self,allowed):
         if self.active_key:
@@ -79,6 +102,12 @@ class MainBenchSession:
             elif kind=='log':
                 self.log.append(str(value))
                 for line in str(value).splitlines():
+                    if line.startswith('PULSE_ATTEMPTED ') and line.endswith('; operator released'):
+                        self.release_reported=True
+                    elif line.startswith('REST_REPORTED'):
+                        self.rest_reported=True
+                    elif line.startswith('Remote exit:'):
+                        self.exit_code=line.partition(':')[2].strip()
                     if line.startswith('CONTROL_ERROR:'):
                         self.error=line.partition(':')[2].strip()
                     elif line.startswith(('RuntimeError:', 'ValueError:', 'SSH/ROS error:')) and self.error is None:
@@ -88,6 +117,8 @@ class MainBenchSession:
             elif kind=='done':
                 self.held.stop(); self.active_key=None
                 self.busy=False; self.ready_until=0.
+                self.rearmable=bool(self.normal_release and self.release_reported and self.rest_reported
+                                    and self.exit_code=='0' and self.error is None)
                 last=next((x for x in reversed(self.log) if 'Remote exit:' in x or 'error:' in x.lower() or 'refused' in x.lower() or 'no motion sent' in x.lower()),None)
                 self.status=(self.error+' — ' if self.error else (last+' — ' if last else ''))+'Session ended; verify rest'
                 done_event=True

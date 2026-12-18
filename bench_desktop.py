@@ -49,7 +49,7 @@ def worker(reader, direction, events, go, cancel, intent, held):
                         seq = line[5:]
                         active = held.current()
                         if not seq.isdigit() or len(seq)>12 or active is None:
-                            channel.sendall(b'STOP\n')
+                            channel.sendall(b'RELEASE\n' if direction == 'continuous' and seq.isdigit() and len(seq)<=12 and held.was_released() else b'STOP\n')
                         else:
                             channel.sendall(('HOLD '+seq+' '+KEY_DIRECTIONS[active]+'\n').encode('ascii'))
                             if direction == 'continuous':
@@ -111,12 +111,14 @@ class HeldInput:
         self.lock=threading.Lock()
         self.key=None
         self.at=0.
+        self.released=False
 
     def begin(self, key):
         if key not in KEY_DIRECTIONS:
             raise ValueError('invalid held direction')
         with self.lock:
             self.key=key
+            self.released=False
             self.at=time.monotonic()
 
     def refresh(self):
@@ -131,6 +133,18 @@ class HeldInput:
     def stop(self):
         with self.lock:
             self.key=None
+            self.released=False
+
+    def release(self):
+        with self.lock:
+            # A stale input cannot be promoted into an ordinary release.
+            self.released=bool(self.key and time.monotonic()-self.at <= .15)
+            self.key=None
+            return self.released
+
+    def was_released(self):
+        with self.lock:
+            return self.released
 
     def current(self):
         with self.lock:

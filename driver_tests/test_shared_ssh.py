@@ -52,7 +52,7 @@ class SharedSSHTests(unittest.TestCase):
         r=Mock(namespace='/ns',is_ready=Mock(return_value=True),open_control_channel=Mock(return_value=ch))
         events=queue.Queue(); go=threading.Event(); go.set()
         intent=queue.Queue(); intent.put('GO W')
-        held=Mock(current=Mock(side_effect=lambda:'W' if clock[0]<55 else None))
+        held=Mock(current=Mock(side_effect=lambda:'W' if clock[0]<55 else None),was_released=Mock(return_value=False))
         def sleep(dt): clock[0]+=.05
         with patch('bench_desktop.time.monotonic',side_effect=lambda:clock[0]), patch('bench_desktop.time.sleep',side_effect=sleep):
             worker(r,'continuous',events,go,threading.Event(),intent,held)
@@ -61,6 +61,25 @@ class SharedSSHTests(unittest.TestCase):
         self.assertEqual(sent[-1],b'STOP\n')
         self.assertGreater(len(sent),1000)
         ch.close.assert_called_once()
+
+    def test_worker_sends_explicit_release_only_after_fresh_release(self):
+        for released,expected in ((True,b'RELEASE\n'),(False,b'STOP\n')):
+            with self.subTest(released=released):
+                pending=[b'READY: local stand\n']; sent=[]
+                def send(frame):
+                    sent.append(frame)
+                    if frame.startswith(b'GO '): pending.append(b'NEXT 1\n')
+                ch=Mock(recv_ready=Mock(side_effect=lambda:bool(pending)),
+                        recv=Mock(side_effect=lambda n:pending.pop(0)),
+                        recv_stderr_ready=Mock(return_value=False),
+                        exit_status_ready=Mock(side_effect=lambda:expected in sent),
+                        recv_exit_status=Mock(return_value=0),sendall=Mock(side_effect=send))
+                r=Mock(namespace='/ns',is_ready=Mock(return_value=True),open_control_channel=Mock(return_value=ch))
+                held=Mock(current=Mock(side_effect=['W',None]),was_released=Mock(return_value=released))
+                go=threading.Event(); go.set()
+                intent=queue.Queue(); intent.put('GO W')
+                worker(r,'continuous',queue.Queue(),go,threading.Event(),intent,held)
+                self.assertEqual(sent,[b'GO W\n',expected])
 
     def test_continuous_worker_never_sends_go_after_input_release(self):
         frames=[b'READY: local stand\n']

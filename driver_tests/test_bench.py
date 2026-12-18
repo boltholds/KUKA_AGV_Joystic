@@ -197,6 +197,25 @@ class HeldModeTests(unittest.TestCase):
         self.assertGreater(frames[-1],1.)
         self.assertLessEqual(frames[-1],2.)
 
+    def test_explicit_release_reported_separately_from_timeout(self):
+        from unittest.mock import patch
+        clock=[0.]; frames=[]
+        def spin(): clock[0]+=.01
+        with patch('bench_pulse.time.monotonic',lambda:clock[0]):
+            reason=held_loop('forward',frames.append,spin,lambda **kw:None,
+                             lambda:True,lambda *a:'released',duration=None)
+        self.assertEqual(reason,'operator released')
+        self.assertEqual(frames,['forward'])
+
+    def test_stale_input_cannot_be_marked_explicit_release(self):
+        from unittest.mock import patch
+        clock=[0.]
+        state=HeldInput()
+        with patch('bench_desktop.time.monotonic',lambda:clock[0]):
+            state.begin('W'); clock[0]=.2
+            self.assertFalse(state.release())
+            self.assertFalse(state.was_released())
+
     def test_hold_release_no_second_publish(self):
         from unittest.mock import patch
         clock=[0.]; frames=[]
@@ -217,7 +236,7 @@ class HeldModeTests(unittest.TestCase):
         from unittest.mock import patch
         import io
         from contextlib import redirect_stdout
-        for response,expected in [(b'HOLD 2 forward\n',True),(b'HOLD 1 forward\n',False),(b'STOP\n',False),(b'HOLD 2 forward\nHOLD 3 forward\n',False),(b'',False)]:
+        for response,expected in [(b'HOLD 2 forward\n',True),(b'HOLD 1 forward\n',False),(b'STOP\n',False),(b'RELEASE\n','released'),(b'HOLD 2 forward\nHOLD 3 forward\n',False),(b'',False)]:
             with self.subTest(response=response), patch('bench_pulse.time.monotonic',return_value=0.), patch('bench_pulse.select.select',return_value=([True],[],[])), patch('bench_pulse.os.read',return_value=response), patch('bench_pulse.sys.stdin',SimpleNamespace(fileno=lambda:0)), redirect_stdout(io.StringIO()):
                 self.assertEqual(await_hold(2,'forward',.12,lambda:None,lambda **kw:None,lambda:True),expected)
 

@@ -10,7 +10,7 @@ from kuka_driver.joystick import JoystickSimulation
 from bench_desktop import BenchDialog, pad_key
 from main_bench import MainBenchSession
 from robot_shadow import MotionShadow
-from focus_guard import safe_focus_get, physical_hold, continuous_supported
+from focus_guard import safe_focus_get, physical_hold, physical_hold_state, continuous_supported
 from ros_telemetry import SSHReader, DEFAULT_NS, TOPICS as ROS_TOPICS, summary as ros_summary
 from datetime import datetime, timezone
 
@@ -436,6 +436,10 @@ class App:
             self.real_session.stop()
         self.motor.stop("input released")
         self.driver_sim.stop()
+    def release_real_input(self):
+        self.drag=False; self.real_mouse=False; self.xy=(0.,0.)
+        self.real_session.release()
+
     def reset(self):
         self.clear_input(); self.driver_sim.reset(); self.pose=self.driver_sim.pose; self.path=[(0.,0.)]
     def press(self,e):
@@ -451,14 +455,17 @@ class App:
         if self.real_mode():
             key=pad_key(e.x-35,e.y-25,radius=95,deadzone=25)
             if self.real_session.active_key and key!=self.real_session.active_key:
-                self.clear_input()
+                self.release_real_input()
             elif key and self.real_session.ready() and safe_focus_get(self.root) is self.pad:
                 self.real_session.begin(key,self.real_verified.get() and physical_hold(key,True))
             return
         self.xy=axes((e.x-135)/95,(125-e.y)/95)
     def release(self,e=None):
         if self.drag:
-            self.clear_input()
+            if self.real_mode():
+                self.release_real_input()
+            else:
+                self.clear_input()
     def keydown(self,e):
         if self.real_mode():
             key=e.keysym.lower()
@@ -470,7 +477,7 @@ class App:
                 if fresh and self.real_session.ready() and not self.drag and safe_focus_get(self.root) is self.pad:
                     self.real_session.begin(key.upper(),self.real_verified.get() and physical_hold(key.upper(),False))
                 elif fresh and self.real_session.active_key and key.upper()!=self.real_session.active_key:
-                    self.clear_input()
+                    self.release_real_input()
                 return "break"
             return
         if isinstance(e.widget,(tk.Entry,ttk.Entry,ttk.Combobox,tk.Text)): return
@@ -480,7 +487,7 @@ class App:
         self.real_pressed.discard(e.keysym.lower())
         if self.real_mode():
             if not self.real_mouse and e.keysym.upper()==self.real_session.active_key:
-                self.clear_input()
+                self.release_real_input()
             return
         self.keys.discard(e.keysym.lower())
         if e.keysym.lower()=="space" and not self.drag:
@@ -661,14 +668,28 @@ class App:
         if ready and self.real_mode():
             self.pad.focus_set()
         if done:
-            self.real_verified.set(False); self.drag=False; self.real_mouse=False
-            self.control_select.configure(state="readonly")
-            self.real_prepare.configure(state="normal")
+            self.drag=False; self.real_mouse=False
+            # Reopen only an idle, freshly checked channel. No direction is
+            # queued or replayed; a new physical key-down / mouse-down is required.
+            reader=self.connected_reader()
+            rearming=(self.real_session.rearmable and self.real_mode()
+                      and self.real_verified.get() and safe_focus_get(self.root) is self.pad
+                      and reader is not None and self.real_session.start(reader,rearm=True))
+            if not rearming:
+                self.real_verified.set(False)
+                self.control_select.configure(state="readonly")
+                self.real_prepare.configure(state="normal")
         self.check_focus()
         if self.real_session.busy:
-            self.real_session.refresh(self.real_mode() and self.real_verified.get()
-                                      and safe_focus_get(self.root) is self.pad
-                                      and physical_hold(self.real_session.active_key, self.real_mouse))
+            allowed=(self.real_mode() and self.real_verified.get()
+                     and safe_focus_get(self.root) is self.pad)
+            if self.real_session.active_key:
+                physical=physical_hold_state(self.real_session.active_key,self.real_mouse)
+                if allowed and physical is False:
+                    # Windows may report the release before Tk dispatches KeyRelease.
+                    self.release_real_input()
+                else:
+                    self.real_session.refresh(allowed and physical is True)
             set_changed(self.real_status,self.real_session.status)
         elif done:
             set_changed(self.real_status,self.real_session.status)

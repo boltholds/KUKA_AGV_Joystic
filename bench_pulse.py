@@ -88,8 +88,12 @@ def await_hold(seq, direction, end, spin, check, ok):
             if len(buf) > 128:
                 return False
             if b'\n' in buf:
-                # Reject multiple/partial trailing frames, wrong seq and STOP.
-                return time.monotonic() < end and buf == (expected+'\n').encode('ascii')
+                # A timely explicit release is distinct from a missing lease.
+                if time.monotonic() >= end:
+                    return False
+                if buf == b'RELEASE\n':
+                    return 'released'
+                return buf == (expected+'\n').encode('ascii')
     return False
 
 
@@ -112,9 +116,14 @@ def held_loop(direction, publish, spin, check, ok, renew=await_hold, *, duration
             return 'session limit'
         seq += 1
         lease = min(deadline, time.monotonic()+HOLD_LEASE)
-        if not renew(seq, direction, lease, spin, check, ok):
+        result = renew(seq, direction, lease, spin, check, ok)
+        if result is not True:
             reason = check(idle=False)
-            return 'guard changed: '+reason if reason else 'input released / lease expired'
+            if reason:
+                return 'guard changed: '+reason
+            if result == 'released' and ok():
+                return 'operator released'
+            return 'input released / lease expired'
     return 'session ended / guard changed'
 
 
