@@ -143,3 +143,18 @@ First click **Connect ROS 2** and wait for status feedback, then choose **Real b
 The main GUI uses fixed panel widths, cached drawing for unchanged pad/map geometry, and a 10 Hz visual redraw limit separate from the input heartbeat. Read-only telemetry and control use separate SSH channels on one authenticated transport; a disconnected reader prevents new motion sessions.
 
 If a real session exits with an error, the Motor lab shows the latest control log first. Use **Copy control log** to retrieve the stored diagnostic messages. An error is not automatically rearmed; investigate the cause and verify rest before starting a new session.
+
+
+### Real tray commissioning
+Select **Real tray** rather than Real bench, verify the unloaded tray and
+fixture/guards/E-stop, then prepare and hold Q (CCW) or E (CW). This is
+one fixed low-speed 50 ms timeout jog frame per preparation, not continuous
+tray control. The existing screen publisher is left intact. The probe checks
+the observed OEM endpoint identities, stationary chassis/lift, fresh telemetry
+and no preflight tray messages; it cannot provide exclusive source arbitration
+on Foxy. Do not use the touchscreen or another controller concurrently.
+The 50 ms timeout is documented in the installed TrayJogTurn schema, not
+independently verified. After the frame the probe observes the reported angle
+and rest; hardware E-stop remains independent. Arrow keys are deliberately
+not connected to the LoadTray service until its safety case and task stopping
+semantics are verified. No changes were made to chassis control.

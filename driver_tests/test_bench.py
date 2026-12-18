@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from bench_pulse import permit, message, confirmed_direction, held_loop, await_hold, HOLD_LIMIT
+from bench_pulse import permit, message, confirmed_direction, held_loop, await_hold, HOLD_LIMIT, tray_message, tray_permit
 from bench_desktop import command, KeyboardGate, HeldInput, pad_key
 
 class BenchTests(unittest.TestCase):
@@ -38,6 +38,28 @@ class BenchTests(unittest.TestCase):
             self.assertEqual((m.delay_ms,m.remoter_mode,m.remoter_angle),(100,0,0))
         with self.assertRaises(KeyError):
             message(SimpleNamespace,'fast')
+    def test_tray_single_frame_native_timeout_and_directions(self):
+        for key,direction in (('Q',1),('E',0)):
+            m=tray_message(SimpleNamespace,key)
+            self.assertEqual((m.angular_vel,m.angular_acc,m.direction,m.delay_ms),(.03,.4,direction,50))
+        with self.assertRaises(ValueError):
+            tray_message(SimpleNamespace,'W')
+
+    def test_tray_guard_checks_new_axes_and_existing_endpoints(self):
+        self.status.tray_zero_confirm=True
+        self.status.rotatelimit_on=False
+        self.status.pod_angle=self.status.pod_height=0.
+        self.status.lift_speed=self.status.lift_cmd_speed=0.
+        args=(self.status,self.battery,.1,1,2,2)
+        self.assertIsNone(tray_permit(*args))
+        self.status.rotatelimit_on=True
+        self.assertIsNotNone(tray_permit(*args))
+        self.status.rotatelimit_on=False
+        self.status.lift_speed=.01
+        self.assertIsNotNone(tray_permit(*args,idle=False))
+        self.status.lift_speed=0.
+        self.assertIsNotNone(tray_permit(self.status,self.battery,.1,1,3,2))
+
     def test_remote_command_validation(self):
         self.assertIn('docker exec -i ros2runtime',command('/test','forward'))
         with self.assertRaises(ValueError):

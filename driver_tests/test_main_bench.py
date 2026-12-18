@@ -139,6 +139,17 @@ class MainBenchSessionTests(unittest.TestCase):
         self.assertFalse(s.service_switch(True,True,True))
         self.assertTrue(s.intent.empty())
 
+    def test_tray_mode_accepts_only_qe_and_never_switches(self):
+        s=MainBenchSession()
+        with patch('main_bench.threading.Thread') as thread:
+            self.assertTrue(s.start(Mock(is_ready=Mock(return_value=True)),mode='tray_pulse'))
+            self.assertEqual(thread.call_args.kwargs['args'][1],'tray_pulse')
+        s.ready_until=time.monotonic()+2
+        self.assertFalse(s.begin('W',True))
+        self.assertTrue(s.begin('Q',True))
+        self.assertEqual(s.intent.get_nowait(),'GO Q')
+        self.assertFalse(s.request_switch('E',True))
+
     def test_start_reuses_continuous_transport_only(self):
         s=MainBenchSession()
         with patch('main_bench.threading.Thread') as thread:
@@ -180,14 +191,14 @@ class MainPadRouteTests(unittest.TestCase):
     def test_prepare_uses_connected_reader_without_password(self):
         reader=Mock()
         session=Mock(busy=False); session.start.return_value=True
-        app=SimpleNamespace(real_mode=lambda:True,real_verified=Mock(get=Mock(return_value=True)),real_session=session,
+        app=SimpleNamespace(real_mode=lambda:True,tray_mode=lambda:False,real_verified=Mock(get=Mock(return_value=True)),real_session=session,
             bench_dialog=None,connected_reader=lambda:reader,clear_input=Mock(),view_mode=Mock(),control_select=Mock(),real_prepare=Mock(),real_status=Mock())
         with patch('kuka_joystick.simpledialog.askstring') as ask, patch('kuka_joystick.continuous_supported',return_value=True):
             App.prepare_real(app)
             ask.assert_not_called(); session.start.assert_called_once_with(reader)
     def test_prepare_refused_without_shared_connection(self):
         session=Mock(busy=False)
-        app=SimpleNamespace(real_mode=lambda:True,real_verified=Mock(get=Mock(return_value=True)),real_session=session,bench_dialog=None,connected_reader=lambda:None,real_status=Mock())
+        app=SimpleNamespace(real_mode=lambda:True,tray_mode=lambda:False,real_verified=Mock(get=Mock(return_value=True)),real_session=session,bench_dialog=None,connected_reader=lambda:None,real_status=Mock())
         with patch("kuka_joystick.continuous_supported",return_value=True):
             App.prepare_real(app)
         session.start.assert_not_called()

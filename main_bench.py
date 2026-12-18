@@ -7,7 +7,7 @@ import queue
 import threading
 import time
 from bench_desktop import worker, HeldInput
-from bench_pulse import KEY_DIRECTIONS
+from bench_pulse import KEY_DIRECTIONS, TRAY_KEYS
 
 SWITCH_WAIT = 5.0
 
@@ -33,10 +33,14 @@ class MainBenchSession:
         self.pending=HeldInput()
         self.pending_until=0.
         self.rearming=False
+        self.mode="continuous"
 
-    def start(self,reader, *, rearm=False):
+    def start(self,reader, *, rearm=False, mode="continuous"):
+        if mode not in ("continuous","tray_pulse") or (rearm and mode!="continuous"):
+            return False
         if self.busy or (rearm and not self.rearmable) or reader is None or not reader.is_ready():
             return False
+        self.mode=mode
         self.busy=True
         self.ready_until=0.
         self.held.stop(); self.active_key=None
@@ -55,14 +59,14 @@ class MainBenchSession:
         self.release_reported=False
         self.exit_code=None
         self.status='Preparing — no motion sent'
-        threading.Thread(target=worker,args=(reader,'continuous',self.events,self.go,self.cancel,self.intent,self.held),daemon=True).start()
+        threading.Thread(target=worker,args=(reader,mode,self.events,self.go,self.cancel,self.intent,self.held),daemon=True).start()
         return True
 
     def ready(self):
         return self.busy and not self.go.is_set() and not self.cancel.is_set() and time.monotonic()<self.ready_until
 
     def begin(self,key,allowed):
-        if not allowed or key not in KEY_DIRECTIONS or not self.ready():
+        if not allowed or key not in (TRAY_KEYS if self.mode=="tray_pulse" else KEY_DIRECTIONS) or not self.ready():
             return False
         self.clear_pending()
         self.rearming=False
@@ -70,7 +74,7 @@ class MainBenchSession:
         self.active_key=key
         self.intent.put_nowait('GO '+key)
         self.go.set()
-        self.status='Held command submitted — release to request zero'
+        self.status='One tray jog requested — verify rest' if self.mode=="tray_pulse" else 'Held command submitted — release to request zero'
         return True
 
     def stop(self,reason=None):
@@ -109,7 +113,7 @@ class MainBenchSession:
 
     def request_switch(self,key,allowed):
         """A fresh deliberate key-down only; never queue after an abort."""
-        if not allowed or key not in KEY_DIRECTIONS or not self.busy or self.cancel.is_set():
+        if self.mode!="continuous" or not allowed or key not in KEY_DIRECTIONS or not self.busy or self.cancel.is_set():
             return False
         if self.active_key:
             if key == self.active_key:
@@ -180,7 +184,7 @@ class MainBenchSession:
                 self.status=(self.error+' — ' if self.error else (last+' — ' if last else ''))+'Session ended; verify rest'
                 done_event=True
         if self.ready():
-            self.status='READY — hold WASD or drag pad ({} s)'.format(int(self.ready_until-time.monotonic())+1)
+            self.status=('READY — hold Q/E for one tray jog ({} s)' if self.mode=='tray_pulse' else 'READY — hold WASD or drag pad ({} s)').format(int(self.ready_until-time.monotonic())+1)
         elif self.busy and self.ready_until and not self.go.is_set() and not self.cancel.is_set():
             self.stop()
             self.status='Preparation expired — prepare again'

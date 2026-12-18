@@ -23,7 +23,7 @@ def physical_hold_state(key, mouse=False):
     Other platforms are not enabled for continuous hardware motion until their
     physical-input adapter is implemented. Failed checks never renew input.
     """
-    if key not in ('W', 'A', 'S', 'D') or not continuous_supported():
+    if key not in ('W', 'A', 'S', 'D', 'Q', 'E') or not continuous_supported():
         return None
     try:
         import ctypes

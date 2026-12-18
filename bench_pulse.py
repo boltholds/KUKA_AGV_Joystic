@@ -12,8 +12,9 @@ CONFIRM_SECONDS = 20
 DIRECTIONS = {'forward': (.03, 0.), 'turn': (0., .03),
               'reverse': (-.03, 0.), 'right': (0., -.03)}
 KEY_DIRECTIONS = {'W': 'forward', 'S': 'reverse', 'A': 'turn', 'D': 'right'}
+TRAY_KEYS = {'Q': 1, 'E': 0} # CCW / CW, per installed TrayJogTurn.msg
 STREAM_MODES = ('held', 'continuous')
-MODES = ('forward', 'turn', 'keyboard') + STREAM_MODES
+MODES = ('forward', 'turn', 'keyboard', 'tray_pulse') + STREAM_MODES
 HOLD_LIMIT = 1.0
 HOLD_LEASE = .12
 HOLD_PERIOD = .05
@@ -26,10 +27,10 @@ def confirmed_direction(mode, token):
     raise ValueError('Unexpected confirmation token')
 
 
-def permit(status, battery, status_age, battery_age, publishers, subscribers, idle=True):
+def permit(status, battery, status_age, battery_age, publishers, subscribers, idle=True, expected_endpoints=(1,1)):
     if status is None or battery is None or not 0 <= status_age <= .5 or not 0 <= battery_age <= 8:
         return 'missing or stale telemetry'
-    if publishers != 1 or subscribers != 1:
+    if (publishers,subscribers) != expected_endpoints:
         return 'unexpected command endpoints'
     expected = {'mode': 2, 'motor_enabled': True, 'amr_ready': True,
                 'amr_readytomove': True, 'amr_pause': False, 'sleeping': False,
@@ -127,11 +128,153 @@ def held_loop(direction, publish, spin, check, ok, renew=await_hold, *, duration
     return 'session ended / guard changed'
 
 
+
+def tray_message(cls, key):
+    """One finite jog request, no unconfirmed zero/default-speed command."""
+    if key not in TRAY_KEYS:
+        raise ValueError('unknown tray direction')
+    m=cls()
+    m.angular_vel=.03
+    m.angular_acc=.4
+    m.direction=TRAY_KEYS[key]
+    m.delay_ms=50 # explicitly documented timeout example in installed message
+    return m
+
+
+def tray_permit(status,battery,status_age,battery_age,publishers,subscribers,idle=True):
+    reason=permit(status,battery,status_age,battery_age,publishers,subscribers,
+                  idle,expected_endpoints=(2,2))
+    if reason:
+        return reason
+    if getattr(status,'tray_zero_confirm',None) is not True:
+        return 'tray not zero-confirmed'
+    if getattr(status,'rotatelimit_on',None) is not False:
+        return 'tray rotation limit or missing limit feedback'
+    for k in ('pod_angle','pod_height','lift_speed','lift_cmd_speed','left_speed',
+              'right_speed','left_cmd_speed','right_cmd_speed'):
+        v=getattr(status,k,None)
+        if not isinstance(v,(int,float)) or not math.isfinite(v):
+            return 'invalid auxiliary feedback: '+k
+        if k not in ('pod_angle','pod_height') and abs(v)>.001:
+            return 'chassis or lift not stationary'
+    return None
+
+
+def run_tray(namespace):
+    """Single documented-timeout tray jog on a dedicated restrained bench.
+
+    The native screen publisher remains enabled. Refuse all activity observed
+    before the pulse. No claim of source arbitration or a safety-rated stop.
+    """
+    import rclpy
+    from nav_interfaces.msg import TrayJogTurn, RobotStatus, BatteryInfo
+    rclpy.init(args=[])
+    node=rclpy.create_node('kuka_tray_bench')
+    topic=namespace+'/tray_turn'
+    samples={'status':(None,-math.inf),'battery':(None,-math.inf)}
+    received=[]
+    sent=False
+    def status_cb(m):
+        samples['status']=(m,time.monotonic())
+    def battery_cb(m):
+        samples['battery']=(m,time.monotonic())
+    def tray_cb(m):
+        if len(received)<3:
+            received.append((m.angular_vel,m.angular_acc,m.direction,m.delay_ms))
+    def spin():
+        rclpy.spin_once(node,timeout_sec=.01)
+    def check(idle=True):
+        now=time.monotonic()
+        s,ts=samples['status']; b,tb=samples['battery']
+        if node.count_publishers(namespace+'/cmd_vel')!=0:
+            return 'chassis command publisher present'
+        # Check identity of the already observed OEM endpoints; do not disable them.
+        pubs={(i.node_namespace,i.node_name) for i in node.get_publishers_info_by_topic(topic)}
+        subs={(i.node_namespace,i.node_name) for i in node.get_subscriptions_info_by_topic(topic)}
+        if pubs!={(namespace,'screen_node'),('/','kuka_tray_bench')} or subs!={(namespace,'base_control'),('/','kuka_tray_bench')}:
+            return 'unexpected tray endpoint identities'
+        if len(received)>int(sent):
+            return 'other tray topic traffic observed'
+        return tray_permit(s,b,now-ts,now-tb,node.count_publishers(topic),
+                           node.count_subscribers(topic),idle)
+    try:
+        # Own subscriber allows detection of any traffic before our one frame.
+        node.create_subscription(TrayJogTurn,topic,tray_cb,10)
+        node.create_subscription(RobotStatus,namespace+'/status',status_cb,10)
+        node.create_subscription(BatteryInfo,namespace+'/battery',battery_cb,10)
+        pub=node.create_publisher(TrayJogTurn,topic,10)
+        deadline=time.monotonic()+15
+        stable=None
+        while rclpy.ok() and time.monotonic()<deadline:
+            spin()
+            if received:
+                raise RuntimeError('existing tray traffic; no motion sent')
+            reason=check()
+            if reason:
+                stable=None
+            else:
+                stable=stable or time.monotonic()
+                if time.monotonic()-stable>=1.:
+                    break
+        else:
+            raise RuntimeError('Tray preflight refused: '+str(check()))
+        print('READY: confirm free tray, stand, guards, E-stop; hold Q or E',flush=True)
+        end=time.monotonic()+CONFIRM_SECONDS
+        while rclpy.ok() and time.monotonic()<end:
+            spin()
+            reason=check()
+            if reason:
+                raise RuntimeError('Tray preflight changed: '+reason)
+            if select.select([sys.stdin],[],[],0)[0]:
+                line=sys.stdin.readline().strip()
+                if line not in ('GO Q','GO E'):
+                    raise RuntimeError('Invalid or closed tray input; no motion sent')
+                key=line[-1]; break
+        else:
+            raise RuntimeError('Tray confirmation expired; no motion sent')
+        reason=check()
+        if reason or not rclpy.ok():
+            raise RuntimeError('Final tray preflight refused: '+str(reason))
+        before=samples['status'][0].pod_angle
+        m=tray_message(TrayJogTurn,key)
+        expected=(m.angular_vel,m.angular_acc,m.direction,m.delay_ms)
+        sent=True
+        pub.publish(m)
+        print('TRAY_PULSE_SENT '+key+'; one frame; timeout requested, not safety stop',flush=True)
+        deadline=time.monotonic()+3.
+        stable=None; last_stamp=None; last_angle=None; count=0
+        while rclpy.ok() and time.monotonic()<deadline:
+            spin()
+            if len(received)>1 or (received and (abs(received[0][0]-expected[0])>1e-6
+                    or abs(received[0][1]-expected[1])>1e-6 or received[0][2:]!=expected[2:])):
+                raise RuntimeError('unexpected tray topic traffic after pulse; verify physically')
+            reason=check()
+            s,stamp=samples['status']
+            if reason:
+                stable=None; count=0
+            elif stamp!=last_stamp:
+                angle=s.pod_angle
+                if last_angle is not None and abs(math.remainder(angle-last_angle,2*math.pi))<=.001:
+                    stable=stable or stamp; count+=1
+                else:
+                    stable=None; count=0
+                last_angle=angle; last_stamp=stamp
+                if stable is not None and stamp-stable>=.3 and count>=3:
+                    print('Tray angle feedback: initial={} final={}'.format(before,angle),flush=True)
+                    print('REST_REPORTED — verify physically',flush=True)
+                    return 0
+        raise RuntimeError('Tray rest not confirmed; verify physically and use hardware E-stop if needed')
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
 def run(namespace, direction):
     if not re.fullmatch(r'/[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*', namespace) or direction not in MODES:
         raise ValueError('invalid namespace/direction')
     if os.environ.get('ROS_DOMAIN_ID') != '42':
         raise RuntimeError('ROS_DOMAIN_ID must be 42')
+    if direction=='tray_pulse':
+        return run_tray(namespace)
     import rclpy
     from nav_interfaces.msg import RemoteControl, RobotStatus, BatteryInfo
     rclpy.init(args=[])
@@ -241,7 +384,7 @@ def run(namespace, direction):
 
 if __name__ == '__main__':
     if len(sys.argv) != 3:
-        raise SystemExit('usage: bench_pulse.py /namespace forward|turn|keyboard|held|continuous')
+        raise SystemExit('usage: bench_pulse.py /namespace forward|turn|keyboard|held|continuous|tray_pulse')
     try:
         raise SystemExit(run(sys.argv[1], sys.argv[2]))
     except Exception as exc:

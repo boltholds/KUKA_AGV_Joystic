@@ -204,7 +204,7 @@ class App:
         left = tk.Frame(body,bg=self.panel,width=350); left.pack(side="left",fill="y",expand=False,padx=(0,8)); left.pack_propagate(False)
         right = tk.Frame(body,bg=self.panel); right.pack(side="right",fill="both",expand=True,padx=(8,0))
         self.label(left,"Virtual joystick",self.panel,15).pack(pady=(12,3))
-        self.control_select=ttk.Combobox(left,textvariable=self.control_mode,values=("Simulation","Real bench"),state="readonly",width=18)
+        self.control_select=ttk.Combobox(left,textvariable=self.control_mode,values=("Simulation","Real bench","Real tray"),state="readonly",width=18)
         self.control_select.pack(pady=3)
         self.control_select.bind("<<ComboboxSelected>>",self.control_changed)
         self.input_hint=self.label(left,"SIM: SPACE + WASD or mouse drag",self.panel,10)
@@ -371,7 +371,10 @@ class App:
         self.ros_status.set("ROS 2 disconnected")
 
     def real_mode(self):
-        return self.control_mode.get()=="Real bench"
+        return self.control_mode.get() in ("Real bench","Real tray")
+
+    def tray_mode(self):
+        return self.control_mode.get()=="Real tray"
 
     def control_changed(self,event=None):
         self.clear_input()
@@ -379,7 +382,8 @@ class App:
         if self.real_mode():
             self.real_panel.pack(before=self.pad,pady=4)
             self.sim_settings.pack_forget()
-            self.input_hint.config(text="REAL: hold WASD or drag pad; release to stop")
+            self.input_hint.config(text="TRAY: Q/E — one short jog; lift pending" if self.tray_mode() else "REAL: hold WASD or drag pad; release to stop")
+            self.real_check.configure(text="Free tray / stand / E-stop verified" if self.tray_mode() else "Restrained stand / guards / E-stop verified")
             self.real_status.set("Not prepared — no hardware commands")
             self.view_mode.set("Robot shadow")
         else:
@@ -408,7 +412,8 @@ class App:
             return
         self.clear_input()
         self.view_mode.set("Robot shadow")
-        if self.real_session.start(reader):
+        started=self.real_session.start(reader,mode="tray_pulse") if self.tray_mode() else self.real_session.start(reader)
+        if started:
             self.control_select.configure(state="disabled")
             self.real_prepare.configure(state="disabled")
             self.real_status.set(self.real_session.status)
@@ -446,6 +451,8 @@ class App:
     def reset(self):
         self.clear_input(); self.driver_sim.reset(); self.pose=self.driver_sim.pose; self.path=[(0.,0.)]
     def press(self,e):
+        if self.tray_mode():
+            return
         if self.real_mode() and not (self.real_session.ready() and self.real_verified.get()):
             return
         if self.real_mode():
@@ -478,6 +485,15 @@ class App:
                 self.clear_input(); return "break"
             fresh=key not in self.real_pressed
             self.real_pressed.add(key)
+            if self.tray_mode():
+                if key in ("q","e") and fresh and e.widget is self.pad and self.real_session.ready():
+                    allowed=(self.real_verified.get() and safe_focus_get(self.root) is self.pad
+                             and physical_hold(key.upper(),False)
+                             and all(physical_hold_state(k,False) is False for k in "WASDQE" if k!=key.upper()))
+                    self.real_session.begin(key.upper(),allowed)
+                elif key in ("up","down"):
+                    set_changed(self.real_status,"Lift unavailable — service parameters not verified")
+                return "break"
             if key in ("w","a","s","d") and e.widget is self.pad:
                 if fresh:
                     allowed=(self.real_verified.get() and not self.drag
@@ -595,7 +611,7 @@ class App:
             age=max(0,now-received)
             lines.append(f"Sample age: {age:.1f}s" + (" — STALE" if age>5 else ""))
             for key in ("left_cmd_speed","right_cmd_speed","left_speed","right_speed",
-                        "left_current","right_current","fused_v","fused_w","motor_enabled"):
+                        "left_current","right_current","fused_v","fused_w","motor_enabled","pod_angle","pod_height","lift_speed","rotatelimit_on"):
                 lines.append(f"  {key}: {display(data.get(key))}")
         else:
             lines.append("Waiting for ROS 2 status")
@@ -689,7 +705,7 @@ class App:
             # Reopen an idle, freshly checked channel. A pending switch can
             # proceed only if the new key is still physically and freshly held.
             reader=self.connected_reader()
-            rearming=(self.real_session.rearmable and self.real_mode()
+            rearming=(self.real_session.rearmable and self.real_mode() and not self.tray_mode()
                       and self.real_verified.get() and safe_focus_get(self.root) is self.pad
                       and reader is not None and self.real_session.start(reader,rearm=True))
             if not rearming:
@@ -728,7 +744,7 @@ class App:
         command=history[-1]
         v,w=command.v,command.w
         self.pose=self.driver_sim.advance(command,dt)
-        self.motor_state.config(text="REAL BENCH · hold to move" if self.real_mode() else f"SIM: {command.state}")
+        self.motor_state.config(text=("REAL TRAY · one jog" if self.tray_mode() else "REAL BENCH · hold to move") if self.real_mode() else f"SIM: {command.state}")
         if math.hypot(self.pose[0]-self.path[-1][0],self.pose[1]-self.path[-1][1])>.015:
             self.path.append(self.pose[:2]); self.path=self.path[-1500:]
         pad_key_now=(round(x,3),round(y,3),self.real_mode())
