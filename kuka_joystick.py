@@ -8,6 +8,7 @@ from tkinter import ttk, simpledialog
 from motor_controller import MotorController, SimulationWorker
 from kuka_driver.joystick import JoystickSimulation
 from bench_desktop import BenchDialog
+from robot_shadow import MotionShadow
 from ros_telemetry import SSHReader, DEFAULT_NS, TOPICS as ROS_TOPICS, summary as ros_summary
 from datetime import datetime, timezone
 
@@ -137,6 +138,9 @@ class App:
         self.generation = 0
         self.messages = {}
         self.ros_messages = {}
+        self.shadow = MotionShadow()
+        self.view_mode = tk.StringVar(value="Simulation")
+        self.shadow_status = tk.StringVar(value="Robot feedback not connected")
         self.ros_events = queue.Queue(maxsize=256)
         self.ros_generation = 0
         self.ros_reader = None
@@ -165,7 +169,7 @@ class App:
         top = tk.Frame(root,bg=self.bg)
         top.pack(fill="x",padx=20,pady=(15,5))
         self.label(top,"KUKA LAB",self.bg,19).pack(side="left")
-        self.label(top,"SIM JOYSTICK  •  SEPARATE BENCH PULSE",self.bg,11,self.accent).pack(side="right")
+        self.label(top,"SIM JOYSTICK  •  REAL FEEDBACK SHADOW",self.bg,11,self.accent).pack(side="right")
         cfg = tk.Frame(root,bg=self.panel)
         cfg.pack(fill="x",padx=20,pady=8,ipady=8)
         for i,(name,var,width) in enumerate((("Broker",self.host,17),("Serial",self.serial,13),("User (optional)",self.user,13),("Password",self.password,13))):
@@ -200,7 +204,10 @@ class App:
             self.label(left,name,self.panel,10).pack()
             tk.Scale(left,from_=minv,to=maxv,resolution=.05,orient="horizontal",variable=var,bg=self.panel,fg=self.fg,highlightthickness=0,length=200).pack()
         ttk.Button(left,text="Reset simulation / center",command=self.reset).pack(pady=6)
-        self.label(right,"Simulated trajectory — not robot pose",self.panel,14).pack(pady=(12,5))
+        view_bar=tk.Frame(right,bg=self.panel); view_bar.pack(fill="x",padx=10,pady=(10,4))
+        ttk.Combobox(view_bar,textvariable=self.view_mode,values=("Simulation","Robot shadow","Reported map pose"),state="readonly",width=21).pack(side="left")
+        ttk.Button(view_bar,text="Reset shadow",command=self.shadow.reset).pack(side="right")
+        tk.Label(right,textvariable=self.shadow_status,bg=self.panel,fg=self.accent,anchor="w",justify="left",wraplength=550).pack(fill="x",padx=10)
         self.map = tk.Canvas(right,width=410,height=225,bg="#111e29",highlightthickness=0)
         self.map.pack(fill="both",expand=True,padx=10,pady=5)
         self.label(right,"Robot telemetry (MQTT / ROS 2)",self.panel,13).pack(anchor="w",padx=10)
@@ -286,6 +293,8 @@ class App:
         if password is None:
             return
         self.disconnect_ros()
+        self.shadow.reset()
+        self.view_mode.set("Robot shadow")
         g=self.ros_generation
         def offer(kind,payload):
             try: self.ros_events.put_nowait((g,kind,payload))
@@ -300,6 +309,7 @@ class App:
             self.ros_reader.close()
             self.ros_reader=None
         self.ros_messages.clear()
+        self.shadow.disconnect()
         self.ros_status.set("ROS 2 disconnected")
 
     def check_focus(self):
@@ -425,6 +435,43 @@ class App:
                          f"{item.v:+.2f}/{item.w:+.2f}   {item.state}")
         return "\n".join(lines)
 
+    def draw_motion_view(self,now):
+        c=self.map; c.delete("all")
+        W,H=max(c.winfo_width(),10),max(c.winfo_height(),10)
+        mode=self.view_mode.get()
+        v,w=self.shadow.velocities(now)
+        data=self.shadow.latest if self.shadow.fresh(now) else None
+        if data is not None:
+            self.shadow_status.set("ROS feedback: v "+display(v," m/s")+"  ω "+display(w," rad/s")+"\nWheel L "+display(data.get("left_speed"))+"  R "+display(data.get("right_speed"))+" (raw)")
+        else:
+            self.shadow_status.set("ROS feedback unavailable or stale — shadow frozen")
+        if mode=="Reported map pose":
+            pose=self.shadow.mapped_pose(now)
+            if pose is None:
+                c.create_text(W/2,H/2,text="Reported map pose unavailable\nLocalization invalid or telemetry stale",fill=self.fg,justify="center")
+                return
+            X,Y,A=pose; scale=70; grid=.5; segments=[]; title="REPORTED MAP POSE"; color="#65d6b1"
+        elif mode=="Robot shadow":
+            X,Y,A=self.shadow.pose; scale=500; grid=.1; segments=self.shadow.segments(); title="VELOCITY SHADOW — relative estimate, not chassis pose"; color="#65d6b1"
+            if v is None or w is None:
+                title+=" (frozen / unavailable)"
+        else:
+            X,Y,A=self.pose; scale=70; grid=1.; segments=[self.path]; title="SIMULATION — not robot pose"; color="#f3b568"
+        def p(a,b): return W/2+(a-X)*scale,H/2-(b-Y)*scale
+        for i in range(math.floor((X-W/(2*scale))/grid)-1,math.ceil((X+W/(2*scale))/grid)+1):
+            xx,_=p(i*grid,Y); c.create_line(xx,0,xx,H,fill="#293b4b")
+        for i in range(math.floor((Y-H/(2*scale))/grid)-1,math.ceil((Y+H/(2*scale))/grid)+1):
+            _,yy=p(X,i*grid); c.create_line(0,yy,W,yy,fill="#293b4b")
+        for segment in segments:
+            if len(segment)>1: c.create_line(*[coord for xy in segment for coord in p(*xy)],fill="#65d6b1",width=2)
+        cx,cy=p(X,Y); pts=[]
+        # Fixed display size so centimetre-scale bench motion is visible.
+        for a,b in ((22,0),(-15,12),(-15,-12)):
+            pts.extend((cx+a*math.cos(A)-b*math.sin(A),cy-a*math.sin(A)-b*math.cos(A)))
+        c.create_polygon(*pts,fill=color,outline="")
+        c.create_text(8,8,text=title,anchor="nw",fill=self.fg,width=max(100,W-16))
+        c.create_text(8,H-8,text=f"x={X:.3f} m  y={Y:.3f} m  θ={A:.3f} rad  ·  grid {grid:g} m",anchor="sw",fill=self.fg)
+
     def tick(self):
         now=time.monotonic(); dt=min(now-self.last,.1); self.last=now
         for _ in range(100):
@@ -442,11 +489,15 @@ class App:
             if g!=self.ros_generation: continue
             if k=="ended":
                 self.ros_messages.clear()
+                self.shadow.disconnect()
                 self.ros_status.set("ROS 2 disconnected: "+v)
                 self.ros_reader=None
             elif k=="status": self.ros_status.set(v)
             elif k=="sample":
-                self.ros_messages[v[0]]=v[1:]
+                kind,data,received,sample_time,sequence=v
+                self.ros_messages[kind]=(data,received)
+                if kind=="status":
+                    self.shadow.observe(data,received,sample_time,sequence)
                 self.ros_status.set("ROS 2 subscribed — read only; see sample age")
         self.check_focus()
         x,y=self.input_axes()
@@ -467,22 +518,7 @@ class App:
         px,py=135+95*x,125-95*y
         self.pad.create_oval(px-19,py-19,px+19,py+19,fill=self.accent,outline="")
         self.value.config(text=f"SIM   v {v:+.2f} m/s   ω {w:+.2f} rad/s")
-        c=self.map; c.delete("all")
-        W,H=max(c.winfo_width(),10),max(c.winfo_height(),10)
-        X,Y,A=self.pose
-        scale=70
-        def p(a,b): return W/2+(a-X)*scale,H/2-(b-Y)*scale
-        for i in range(math.floor(X-W/(2*scale))-1,math.ceil(X+W/(2*scale))+1):
-            xx,_=p(i,Y); c.create_line(xx,0,xx,H,fill="#293b4b")
-        for i in range(math.floor(Y-H/(2*scale))-1,math.ceil(Y+H/(2*scale))+1):
-            _,yy=p(X,i); c.create_line(0,yy,W,yy,fill="#293b4b")
-        if len(self.path)>1: c.create_line(*[coord for xy in self.path for coord in p(*xy)],fill=self.accent,width=2)
-        cx,cy=p(X,Y)
-        pts=[]
-        for a,b in ((.30,0),(-.21,.17),(-.21,-.17)):
-            pts.extend((cx+(a*math.cos(A)-b*math.sin(A))*scale,cy-(a*math.sin(A)+b*math.cos(A))*scale))
-        c.create_polygon(*pts,fill="#f3b568",outline="")
-        c.create_text(10,10,text=f"SIM  x={X:.2f}   y={Y:.2f}   θ={A:.2f}",anchor="nw",fill=self.fg)
+        self.draw_motion_view(now)
         if now-self.last_render >= .5:
             self.last_render=now
             self.replace_text(self.motor_text,self.motor_summary(history,now))

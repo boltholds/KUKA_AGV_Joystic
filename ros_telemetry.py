@@ -63,6 +63,10 @@ def parse_line(line):
         age = obj.get("sample_age")
         if type(age) not in (int, float) or not math.isfinite(age) or age < 0:
             return None
+        if "sample_time" in obj or "sequence" in obj:
+            ts,seq=obj.get("sample_time"),obj.get("sequence")
+            if type(ts) not in (int,float) or not math.isfinite(ts) or ts<0 or type(seq) is not int or seq<1:
+                return None
         return obj
     except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
         return None
@@ -131,7 +135,7 @@ class SSHReader:
                             ready = True
                             self.offer("status", "ROS 2 reader connected — waiting for samples")
                         elif ready:
-                            self.offer("sample", (obj["topic"], obj["data"], time.monotonic() - obj["sample_age"]))
+                            self.offer("sample", (obj["topic"], obj["data"], time.monotonic() - obj["sample_age"], obj.get("sample_time"),obj.get("sequence")))
                     if len(buffer) > MAX_LINE:
                         raise RuntimeError("Oversized ROS telemetry line")
                 if channel.exit_status_ready() and not channel.recv_ready():
