@@ -16,9 +16,13 @@ MAX_LINE = 512_000
 
 
 def remote_command(namespace):
+    source = Path(__file__).with_name("ros_telemetry_bridge.py").read_text(encoding="utf-8")
+    return _remote_python(namespace, source)
+
+
+def _remote_python(namespace, source, args=()):
     if not re.fullmatch(r"/[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*", namespace):
         raise ValueError("Invalid ROS namespace")
-    source = Path(__file__).with_name("ros_telemetry_bridge.py").read_text(encoding="utf-8")
     setup = (
         "source /opt/ros/foxy/setup.bash && "
         "export ROS_DOMAIN_ID=42 && "
@@ -34,6 +38,7 @@ def remote_command(namespace):
         ':/catkin_ws/host/usr/lib/linux-gnu/openblas-serial'
         ':/catkin_ws/host/usr/lib/linux-gnu/openblas-openmp" && '
         "exec python3 -u -c " + shlex.quote(source) + " " + shlex.quote(namespace)
+        + "".join(" " + shlex.quote(arg) for arg in args)
     )
     # Use existing permissions only; never prompt for sudo or change sudoers.
     command = "docker exec -i ros2runtime /bin/bash -c " + shlex.quote(setup)

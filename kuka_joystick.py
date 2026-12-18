@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import ttk, simpledialog
 from motor_controller import MotorController, SimulationWorker
 from kuka_driver.joystick import JoystickSimulation
+from bench_desktop import BenchDialog
 from ros_telemetry import SSHReader, DEFAULT_NS, TOPICS as ROS_TOPICS, summary as ros_summary
 from datetime import datetime, timezone
 
@@ -139,6 +140,7 @@ class App:
         self.ros_events = queue.Queue(maxsize=256)
         self.ros_generation = 0
         self.ros_reader = None
+        self.bench_dialog = None
         self.ros_status = tk.StringVar(value="ROS 2 disconnected")
         self.ssh_host = tk.StringVar(value="192.168.1.208")
         self.ssh_user = tk.StringVar(value="kuka")
@@ -163,7 +165,7 @@ class App:
         top = tk.Frame(root,bg=self.bg)
         top.pack(fill="x",padx=20,pady=(15,5))
         self.label(top,"KUKA LAB",self.bg,19).pack(side="left")
-        self.label(top,"SIMULATION ONLY  •  TELEMETRY READ ONLY",self.bg,11,self.accent).pack(side="right")
+        self.label(top,"SIM JOYSTICK  •  SEPARATE BENCH PULSE",self.bg,11,self.accent).pack(side="right")
         cfg = tk.Frame(root,bg=self.panel)
         cfg.pack(fill="x",padx=20,pady=8,ipady=8)
         for i,(name,var,width) in enumerate((("Broker",self.host,17),("Serial",self.serial,13),("User (optional)",self.user,13),("Password",self.password,13))):
@@ -179,6 +181,7 @@ class App:
         ttk.Button(ssh,text="Connect ROS 2",command=self.connect_ros).grid(row=1,column=3,padx=8)
         ttk.Button(ssh,text="Disconnect ROS 2",command=self.disconnect_ros).grid(row=1,column=4,padx=8)
         tk.Label(ssh,textvariable=self.ros_status,bg=self.panel,fg=self.accent,anchor="w",wraplength=1050,justify="left").grid(row=2,column=0,columnspan=5,padx=8,sticky="w")
+        ttk.Button(ssh,text="Bench pulse…",command=self.open_bench).grid(row=3,column=0,columnspan=2,padx=8,pady=4,sticky="w")
         body = tk.Frame(root,bg=self.bg); body.pack(fill="both",expand=True,padx=20,pady=8)
         left = tk.Frame(body,bg=self.panel); left.pack(side="left",fill="both",expand=True,padx=(0,8))
         right = tk.Frame(body,bg=self.panel); right.pack(side="right",fill="both",expand=True,padx=(8,0))
@@ -266,6 +269,13 @@ class App:
         if record:
             self.root.clipboard_clear()
             self.root.clipboard_append(json.dumps(record[0],ensure_ascii=False,indent=2))
+
+    def open_bench(self):
+        if self.bench_dialog and self.bench_dialog.window.winfo_exists():
+            self.bench_dialog.window.lift()
+            return
+        self.clear_input()
+        self.bench_dialog=BenchDialog(self.root,self.ssh_host.get().strip(),self.ssh_user.get().strip(),self.ros_ns.get().strip())
 
     def connect_ros(self):
         host,user,ns=self.ssh_host.get().strip(),self.ssh_user.get().strip(),self.ros_ns.get().strip()
@@ -376,6 +386,10 @@ class App:
         self.messages.clear()
         self.status.set("Disconnected")
     def close(self):
+        if self.bench_dialog and self.bench_dialog.window.winfo_exists():
+            self.bench_dialog.close()
+            if self.bench_dialog.window.winfo_exists():
+                return
         self.motor_worker.close()
         self.disconnect_ros()
         self.disconnect()

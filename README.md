@@ -2,7 +2,7 @@
 
 Python/Tkinter desktop prototype for testing differential-drive joystick input and observing VDA 5050 MQTT and native ROS 2 telemetry over SSH.
 
-**Motion is simulated only.** Both telemetry clients are read-only: the MQTT client subscribes, and the temporary ROS 2 reader only subscribes to diagnostic topics. No orders, velocity commands or instant actions are published. This prototype is not a safety controller or a replacement for an approved manual control device.
+**The joystick and WASD remain simulated.** MQTT and ROS telemetry clients are read-only. A separate experimental **Bench pulse…** dialog can request one bounded real ROS 2 pulse on a physically restrained robot, after fresh preflight and explicit confirmation. No continuous real drive or VDA orders are implemented. This prototype is not a safety controller or a replacement for an approved manual control device.
 
 ## Windows 11
 
@@ -85,7 +85,7 @@ disconnected. No vendor command fields are guessed.
   latest local command frames, and separately see reported KUKA wheel speeds and
   currents from the existing read-only ROS 2 status subscription. Vendor wheel fields
   retain raw names and units. Old samples are labeled stale.
-- A physical motor transport remains unimplemented pending verified semantics,
+- Continuous physical motor transport remains unimplemented pending verified semantics,
   approved enable/stop behavior and a manufacturer-supported commissioning procedure.
 
 ## Self-test
@@ -119,3 +119,11 @@ probe and verification steps. Live command publishing is intentionally absent:
 the native control-mode semantics and controller-level stop/timeout require
 confirmation, and hardware commissioning has not been performed. The simulator
 and software checks are not safety-rated.
+
+## Restrained bench pulse (experimental)
+
+Only for a rated fixture with clear wheels, an operator at the verified hardware E-stop, approved manual mode and intact safeguards. Start the GUI as usual and select **Bench pulse…**. Select `forward` or `turn`, acknowledge the fixture, and click Prepare. Once READY appears, click Send ONE pulse within five seconds. Each attempt requires a new preparation; no automatic retry. The keyboard and virtual pad remain purely simulated. The remote container checks fresh status and battery, command endpoint counts, stationary wheels and no reported faults. Its conservative observed battery window (48–50 V, 30–100%) is an experimental gate, not a manufacturer rating. It sends one fixed 0.03 m/s or 0.03 rad/s request, waits at most a nominal 100 ms before requesting zero five times, and reports wheel feedback. The desktop must already have SSH host keys and existing Docker permissions; no sudo configuration is changed.
+
+The same test can be run on the robot in `ros2runtime`, after sourcing ROS Foxy and the workspace and setting `ROS_DOMAIN_ID=42`: `python3 bench_pulse.py /your_namespace forward`. Type `GO` only when ready. A zero request, a desktop disconnect or REST_REPORTED is not a safety guarantee. The controller watchdog remains unverified; do not use this tool on the floor or with people near moving parts. Do not retry if the outcome is uncertain; verify physical rest and follow the approved stop procedure.
+
+The manual shell experiments on 18 Dec 2026 confirmed a 0.03 rad/s pulse, wheel feedback and zero return. A subsequent 0.03 m/s pulse produced visibly slight wheel movement; full feedback for that second test was not supplied. The new GUI and automated runner have not been tested on the physical robot.
