@@ -4,10 +4,11 @@ import math
 import queue
 import time
 import tkinter as tk
-from tkinter import ttk, simpledialog
+from tkinter import ttk, simpledialog, messagebox
 from motor_controller import MotorController, SimulationWorker
 from kuka_driver.joystick import JoystickSimulation
-from bench_desktop import BenchDialog
+from bench_desktop import BenchDialog, pad_key
+from main_bench import MainBenchSession
 from robot_shadow import MotionShadow
 from focus_guard import safe_focus_get
 from ros_telemetry import SSHReader, DEFAULT_NS, TOPICS as ROS_TOPICS, summary as ros_summary
@@ -146,6 +147,12 @@ class App:
         self.ros_generation = 0
         self.ros_reader = None
         self.bench_dialog = None
+        self.real_session = MainBenchSession()
+        self.control_mode = tk.StringVar(value="Simulation")
+        self.real_verified = tk.BooleanVar(value=False)
+        self.real_status = tk.StringVar(value="Simulation — no hardware commands")
+        self.real_mouse = False
+        self.real_pressed = set()
         self.ros_status = tk.StringVar(value="ROS 2 disconnected")
         self.ssh_host = tk.StringVar(value="192.168.1.208")
         self.ssh_user = tk.StringVar(value="kuka")
@@ -170,7 +177,7 @@ class App:
         top = tk.Frame(root,bg=self.bg)
         top.pack(fill="x",padx=20,pady=(15,5))
         self.label(top,"KUKA LAB",self.bg,19).pack(side="left")
-        self.label(top,"SIM JOYSTICK  •  REAL FEEDBACK SHADOW",self.bg,11,self.accent).pack(side="right")
+        self.label(top,"SIMULATION / EXPLICIT REAL BENCH  •  FEEDBACK SHADOW",self.bg,11,self.accent).pack(side="right")
         cfg = tk.Frame(root,bg=self.panel)
         cfg.pack(fill="x",padx=20,pady=8,ipady=8)
         for i,(name,var,width) in enumerate((("Broker",self.host,17),("Serial",self.serial,13),("User (optional)",self.user,13),("Password",self.password,13))):
@@ -191,8 +198,18 @@ class App:
         left = tk.Frame(body,bg=self.panel); left.pack(side="left",fill="both",expand=True,padx=(0,8))
         right = tk.Frame(body,bg=self.panel); right.pack(side="right",fill="both",expand=True,padx=(8,0))
         self.label(left,"Virtual joystick",self.panel,15).pack(pady=(12,3))
-        self.label(left,"Hold SPACE + WASD, or hold and drag the pad",self.panel,10).pack()
-        self.pad = tk.Canvas(left,width=270,height=250,bg=self.panel,highlightthickness=0)
+        self.control_select=ttk.Combobox(left,textvariable=self.control_mode,values=("Simulation","Real bench"),state="readonly",width=18)
+        self.control_select.pack(pady=3)
+        self.control_select.bind("<<ComboboxSelected>>",self.control_changed)
+        self.input_hint=self.label(left,"SIM: SPACE + WASD or mouse drag",self.panel,10)
+        self.input_hint.pack()
+        self.real_panel=tk.Frame(left,bg=self.panel)
+        self.real_check=ttk.Checkbutton(self.real_panel,variable=self.real_verified,text="Restrained stand / guards / E-stop verified",command=self.real_check_changed)
+        self.real_check.pack()
+        self.real_prepare=ttk.Button(self.real_panel,text="Prepare real robot",command=self.prepare_real)
+        self.real_prepare.pack(pady=2)
+        tk.Label(self.real_panel,textvariable=self.real_status,bg=self.panel,fg="#f3b568",wraplength=300,justify="center").pack(pady=2)
+        self.pad = tk.Canvas(left,width=270,height=250,bg=self.panel,highlightthickness=0,takefocus=True)
         self.pad.pack(pady=5)
         self.pad.bind("<ButtonPress-1>",self.press)
         self.pad.bind("<B1-Motion>",self.move)
@@ -200,10 +217,12 @@ class App:
         self.pad.bind("<Leave>",lambda e:self.release(e))
         self.value = self.label(left,"",self.panel,12,self.accent); self.value.pack()
         self.motor_state = self.label(left,"",self.panel,10); self.motor_state.pack()
-        ttk.Button(left,text="Stop simulation",command=self.clear_input).pack(pady=(5,0))
+        ttk.Button(left,text="Stop / cancel input",command=self.clear_input).pack(pady=(5,0))
+        self.sim_scales=[]
         for name,var,minv,maxv in (("Sim linear (m/s)",self.max_v,.05,.3),("Sim angular (rad/s)",self.max_w,.1,.8)):
             self.label(left,name,self.panel,10).pack()
-            tk.Scale(left,from_=minv,to=maxv,resolution=.05,orient="horizontal",variable=var,bg=self.panel,fg=self.fg,highlightthickness=0,length=200).pack()
+            scale_widget=tk.Scale(left,from_=minv,to=maxv,resolution=.05,orient="horizontal",variable=var,bg=self.panel,fg=self.fg,highlightthickness=0,length=200)
+            scale_widget.pack(); self.sim_scales.append(scale_widget)
         ttk.Button(left,text="Reset simulation / center",command=self.reset).pack(pady=6)
         view_bar=tk.Frame(right,bg=self.panel); view_bar.pack(fill="x",padx=10,pady=(10,4))
         ttk.Combobox(view_bar,textvariable=self.view_mode,values=("Simulation","Robot shadow","Reported map pose"),state="readonly",width=21).pack(side="left")
@@ -279,6 +298,9 @@ class App:
             self.root.clipboard_append(json.dumps(record[0],ensure_ascii=False,indent=2))
 
     def open_bench(self):
+        if self.real_session.busy:
+            self.real_status.set("Finish main-pad session before opening separate bench")
+            return
         if self.bench_dialog and self.bench_dialog.window.winfo_exists():
             self.bench_dialog.window.lift()
             return
@@ -293,6 +315,9 @@ class App:
         password=simpledialog.askstring("Robot SSH", "SSH password (blank for existing key / agent):",show="*",parent=self.root)
         if password is None:
             return
+        self.start_ros_reader(host,user,ns,password)
+
+    def start_ros_reader(self,host,user,ns,password):
         self.disconnect_ros()
         self.shadow.reset()
         self.view_mode.set("Robot shadow")
@@ -305,6 +330,8 @@ class App:
         self.ros_reader.start()
 
     def disconnect_ros(self):
+        if self.real_session.busy:
+            self.clear_input()
         self.ros_generation+=1
         if self.ros_reader:
             self.ros_reader.close()
@@ -313,8 +340,55 @@ class App:
         self.shadow.disconnect()
         self.ros_status.set("ROS 2 disconnected")
 
+    def real_mode(self):
+        return self.control_mode.get()=="Real bench"
+
+    def control_changed(self,event=None):
+        self.clear_input()
+        self.real_verified.set(False)
+        if self.real_mode():
+            self.real_panel.pack(before=self.pad,pady=4)
+            self.input_hint.config(text="REAL BENCH: hold WASD or drag; max 1 s")
+            self.real_status.set("Not prepared — no hardware commands")
+            self.view_mode.set("Robot shadow")
+        else:
+            self.real_panel.pack_forget()
+            self.input_hint.config(text="SIM: SPACE + WASD or mouse drag")
+        for widget in self.sim_scales:
+            widget.configure(state="disabled" if self.real_mode() else "normal")
+
+    def real_check_changed(self):
+        if not self.real_verified.get() and self.real_session.busy:
+            self.clear_input()
+
+    def prepare_real(self):
+        if not self.real_mode() or not self.real_verified.get() or self.real_session.busy:
+            return
+        if self.bench_dialog and self.bench_dialog.window.winfo_exists():
+            self.real_status.set("Close the separate Bench pulse window first")
+            return
+        host,user,ns=self.ssh_host.get().strip(),self.ssh_user.get().strip(),self.ros_ns.get().strip()
+        if not all((host,user,ns)):
+            self.real_status.set("Enter SSH host, user and ROS namespace")
+            return
+        password=simpledialog.askstring("Real bench SSH","SSH password (blank for key/agent):",show="*",parent=self.root)
+        if password is None:
+            return
+        self.clear_input()
+        if not self.ros_reader or (self.ros_reader.host,self.ros_reader.user,self.ros_reader.namespace)!=(host,user,ns):
+            self.start_ros_reader(host,user,ns,password)
+        self.view_mode.set("Robot shadow")
+        if self.real_session.start(host,user,password,ns):
+            self.control_select.configure(state="disabled")
+            self.real_prepare.configure(state="disabled")
+            self.real_status.set(self.real_session.status)
+
     def check_focus(self):
         focus=safe_focus_get(self.root)
+        session=getattr(self,"real_session",None)
+        if session is not None and session.busy and session.ready_until and focus is not self.pad:
+            self.clear_input()
+            return
         if (focus is None or focus.winfo_toplevel() is not self.root
                 or isinstance(focus,(tk.Entry,ttk.Entry,ttk.Combobox,tk.Text))):
             if self.keys or self.drag:
@@ -322,22 +396,53 @@ class App:
 
     def clear_input(self):
         self.keys.clear(); self.drag=False; self.xy=(0.,0.)
+        self.real_mouse=False
+        if self.real_session.busy:
+            self.real_session.stop()
         self.motor.stop("input released")
         self.driver_sim.stop()
     def reset(self):
         self.clear_input(); self.driver_sim.reset(); self.pose=self.driver_sim.pose; self.path=[(0.,0.)]
     def press(self,e):
-        self.pad.focus_set(); self.drag=True; self.move(e)
+        if self.real_mode() and not (self.real_session.ready() and self.real_verified.get()):
+            return
+        self.pad.focus_set(); self.drag=True; self.real_mouse=self.real_mode(); self.move(e)
     def move(self,e):
-        if self.drag: self.xy=axes((e.x-135)/95,(125-e.y)/95)
+        if not self.drag: return
+        if self.real_mode():
+            key=pad_key(e.x-35,e.y-25,radius=95,deadzone=25)
+            if self.real_session.active_key and key!=self.real_session.active_key:
+                self.clear_input()
+            elif key and self.real_session.ready():
+                self.real_session.begin(key,self.real_verified.get())
+            return
+        self.xy=axes((e.x-135)/95,(125-e.y)/95)
     def release(self,e=None):
         if self.drag:
             self.clear_input()
     def keydown(self,e):
+        if self.real_mode():
+            key=e.keysym.lower()
+            if key=="escape":
+                self.clear_input(); return "break"
+            fresh=key not in self.real_pressed
+            self.real_pressed.add(key)
+            if key in ("w","a","s","d") and e.widget is self.pad:
+                if fresh and self.real_session.ready() and not self.drag:
+                    self.real_session.begin(key.upper(),self.real_verified.get())
+                elif fresh and self.real_session.active_key and key.upper()!=self.real_session.active_key:
+                    self.clear_input()
+                return "break"
+            return
         if isinstance(e.widget,(tk.Entry,ttk.Entry,ttk.Combobox,tk.Text)): return
         if e.keysym=="Escape": self.clear_input(); return
         self.keys.add(e.keysym.lower())
     def keyup(self,e):
+        self.real_pressed.discard(e.keysym.lower())
+        if self.real_mode():
+            if not self.real_mouse and e.keysym.upper()==self.real_session.active_key:
+                self.clear_input()
+            return
         self.keys.discard(e.keysym.lower())
         if e.keysym.lower()=="space" and not self.drag:
             self.motor.submit(0,0,False)
@@ -397,6 +502,10 @@ class App:
         self.messages.clear()
         self.status.set("Disconnected")
     def close(self):
+        if self.real_session.busy:
+            self.clear_input()
+            messagebox.showwarning("Real bench","Wait for the remote session to end. Use hardware E-stop if needed.",parent=self.root)
+            return
         if self.bench_dialog and self.bench_dialog.window.winfo_exists():
             self.bench_dialog.close()
             if self.bench_dialog.window.winfo_exists():
@@ -408,7 +517,7 @@ class App:
     def motor_summary(self,history,now):
         frame=history[-1]
         lines=[
-            "LOCAL SIMULATION — no command leaves this application",
+            "LOCAL SIMULATION — model output only; real bench is separate",
             f"Driver core: {self.driver_sim.driver.last_reason}",
             f"State: {frame.state}",
             f"Requested v={frame.target_v:+.3f} m/s  w={frame.target_w:+.3f} rad/s",
@@ -429,6 +538,8 @@ class App:
                 lines.append(f"  {key}: {display(data.get(key))}")
         else:
             lines.append("Waiting for ROS 2 status")
+        if self.real_session.log:
+            lines.extend(["","MAIN REAL BENCH LOG",*list(self.real_session.log)[-20:]])
         lines.extend(["","LOCAL COMMAND LOG (latest 12 frames)",
                       "   seq       target v/w          output v/w       state"])
         for item in history[-12:]:
@@ -493,6 +604,7 @@ class App:
                 self.shadow.disconnect()
                 self.ros_status.set("ROS 2 disconnected: "+v)
                 self.ros_reader=None
+                if self.real_session.busy: self.clear_input()
             elif k=="status": self.ros_status.set(v)
             elif k=="sample":
                 kind,data,received,sample_time,sequence=v
@@ -500,15 +612,30 @@ class App:
                 if kind=="status":
                     self.shadow.observe(data,received,sample_time,sequence)
                 self.ros_status.set("ROS 2 subscribed — read only; see sample age")
+        ready,done=self.real_session.poll()
+        if ready and self.real_mode(): self.pad.focus_set()
+        if done:
+            self.real_verified.set(False); self.drag=False; self.real_mouse=False
+            self.control_select.configure(state="readonly")
+            self.real_prepare.configure(state="normal")
         self.check_focus()
-        x,y=self.input_axes()
-        deadman=self.drag or "space" in self.keys
-        self.motor.submit(y*self.max_v.get(),-x*self.max_w.get(),deadman)
+        if self.real_session.busy:
+            self.real_session.refresh(self.real_mode() and self.real_verified.get() and safe_focus_get(self.root) is self.pad)
+            self.real_status.set(self.real_session.status)
+        elif done:
+            self.real_status.set(self.real_session.status)
+        if self.real_mode():
+            x,y={"W":(0.,1.),"S":(0.,-1.),"A":(-1.,0.),"D":(1.,0.)}.get(self.real_session.active_key,(0.,0.))
+            self.motor.submit(0.,0.,False)
+        else:
+            x,y=self.input_axes()
+            deadman=self.drag or "space" in self.keys
+            self.motor.submit(y*self.max_v.get(),-x*self.max_w.get(),deadman)
         history=self.motor.snapshot()
         command=history[-1]
         v,w=command.v,command.w
         self.pose=self.driver_sim.advance(command,dt)
-        self.motor_state.config(text=f"SIM: {command.state}")
+        self.motor_state.config(text="REAL BENCH · bounded session" if self.real_mode() else f"SIM: {command.state}")
         if math.hypot(self.pose[0]-self.path[-1][0],self.pose[1]-self.path[-1][1])>.015:
             self.path.append(self.pose[:2]); self.path=self.path[-1500:]
         self.pad.delete("all")
@@ -518,7 +645,11 @@ class App:
         self.pad.create_line(135,30,135,220,fill="#41556b")
         px,py=135+95*x,125-95*y
         self.pad.create_oval(px-19,py-19,px+19,py+19,fill=self.accent,outline="")
-        self.value.config(text=f"SIM   v {v:+.2f} m/s   ω {w:+.2f} rad/s")
+        if self.real_mode():
+            rv,rw=self.shadow.velocities(now)
+            self.value.config(text="REAL feedback  v "+display(rv," m/s")+"  ω "+display(rw," rad/s"))
+        else:
+            self.value.config(text=f"SIM   v {v:+.2f} m/s   ω {w:+.2f} rad/s")
         self.draw_motion_view(now)
         if now-self.last_render >= .5:
             self.last_render=now

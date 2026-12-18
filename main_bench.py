@@ -1,0 +1,91 @@
+"""Main-pad adapter for the existing bounded held bench transport.
+
+No command leaves simulation mode; only an explicitly prepared session can dispatch.
+"""
+import collections
+import queue
+import threading
+import time
+from bench_desktop import worker, HeldInput
+from bench_pulse import KEY_DIRECTIONS
+
+
+class MainBenchSession:
+    def __init__(self):
+        self.busy=False
+        self.ready_until=0.
+        self.held=HeldInput()
+        self.events=queue.Queue()
+        self.intent=queue.Queue(maxsize=1)
+        self.go=threading.Event()
+        self.cancel=threading.Event()
+        self.log=collections.deque(maxlen=80)
+        self.status='Not prepared'
+        self.active_key=None
+
+    def start(self,host,user,password,namespace):
+        if self.busy or not all((host,user,namespace)):
+            return False
+        self.busy=True
+        self.ready_until=0.
+        self.held.stop(); self.active_key=None
+        self.events=queue.Queue(); self.intent=queue.Queue(maxsize=1)
+        self.go=threading.Event(); self.cancel=threading.Event()
+        self.log.clear()
+        self.status='Preparing — no motion sent'
+        threading.Thread(target=worker,args=(host,user,password,namespace,'held',self.events,self.go,self.cancel,self.intent,self.held),daemon=True).start()
+        return True
+
+    def ready(self):
+        return self.busy and not self.go.is_set() and not self.cancel.is_set() and time.monotonic()<self.ready_until
+
+    def begin(self,key,allowed):
+        if not allowed or key not in KEY_DIRECTIONS or not self.ready():
+            return False
+        self.held.begin(key)
+        self.active_key=key
+        self.intent.put_nowait('GO '+key)
+        self.go.set()
+        self.status='Held command submitted — release to request zero'
+        return True
+
+    def stop(self):
+        self.held.stop(); self.active_key=None
+        if self.busy:
+            if not self.go.is_set():
+                self.cancel.set()
+                self.ready_until=0.
+                self.status='Preparation cancelled'
+            else:
+                self.status='Stop requested — wait for robot feedback'
+
+    def refresh(self,allowed):
+        if self.active_key:
+            if allowed and self.held.current() is not None:
+                self.held.refresh()
+            else:
+                self.stop()
+
+    def poll(self):
+        ready_event=done_event=False
+        while True:
+            try: kind,value=self.events.get_nowait()
+            except queue.Empty: break
+            if kind=='ready' and self.busy and not self.cancel.is_set():
+                self.ready_until=value
+                ready_event=True
+            elif kind=='log':
+                self.log.append(str(value))
+                if 'Remote exit:' in value or 'REST_REPORTED' in value or 'Error' in value or 'refused' in value:
+                    self.status=str(value)
+            elif kind=='done':
+                self.held.stop(); self.active_key=None
+                self.busy=False; self.ready_until=0.
+                self.status='Session ended — verify physical rest; prepare again'
+                done_event=True
+        if self.ready():
+            self.status='READY — hold WASD or drag pad ({} s)'.format(int(self.ready_until-time.monotonic())+1)
+        elif self.busy and self.ready_until and not self.go.is_set() and not self.cancel.is_set():
+            self.stop()
+            self.status='Preparation expired — prepare again'
+        return ready_event,done_event
