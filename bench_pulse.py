@@ -16,6 +16,7 @@ TRAY_KEYS = {'Q': 1, 'E': 0} # CCW / CW, per installed TrayJogTurn.msg
 # Observed idle encoder feedback in the supplied test logs reaches +/-0.003.
 # This narrow diagnostic band applies to tray bench feedback only, never commands.
 TRAY_WHEEL_FEEDBACK_REST = .0031
+TRAY_HEIGHT_STABILITY = .0005 # additional diagnostic restriction, not an OEM limit
 STREAM_MODES = ('held', 'continuous')
 MODES = ('forward', 'turn', 'keyboard', 'tray_pulse') + STREAM_MODES
 HOLD_LIMIT = 1.0
@@ -170,6 +171,34 @@ def tray_permit(status,battery,status_age,battery_age,publishers,subscribers,idl
     return None
 
 
+
+class TrayHeightWindow:
+    """Require distinct fresh samples with bounded total height variation."""
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.anchor = self.since = self.last_stamp = None
+        self.count = 0
+
+    def unchanged(self, height):
+        return (self.anchor is not None and math.isfinite(height)
+                and abs(height-self.anchor) <= TRAY_HEIGHT_STABILITY)
+
+    def observe(self, height, stamp):
+        if not math.isfinite(height) or not math.isfinite(stamp):
+            self.reset()
+            return False
+        if self.last_stamp is not None and stamp <= self.last_stamp:
+            return False
+        if not self.unchanged(height):
+            self.anchor, self.since, self.count = height, stamp, 1
+        else:
+            self.count += 1
+        self.last_stamp = stamp
+        return self.count >= 3 and stamp-self.since >= 1.
+
+
 def run_tray(namespace):
     """Single documented-timeout tray jog on a dedicated restrained bench.
 
@@ -184,6 +213,8 @@ def run_tray(namespace):
     samples={'status':(None,-math.inf),'battery':(None,-math.inf)}
     received=[]
     sent=False
+    height_window=TrayHeightWindow()
+    height_locked=False
     def status_cb(m):
         samples['status']=(m,time.monotonic())
     def battery_cb(m):
@@ -205,8 +236,13 @@ def run_tray(namespace):
             return 'unexpected tray endpoint identities'
         if len(received)>int(sent):
             return 'other tray topic traffic observed'
-        return tray_permit(s,b,now-ts,now-tb,node.count_publishers(topic),
+        reason=tray_permit(s,b,now-ts,now-tb,node.count_publishers(topic),
                            node.count_subscribers(topic),idle)
+        if reason:
+            return reason
+        if height_locked and not height_window.unchanged(s.pod_height):
+            return 'lift height changed since preflight'
+        return None
     try:
         # Own subscriber allows detection of any traffic before our one frame.
         node.create_subscription(TrayJogTurn,topic,tray_cb,10)
@@ -214,20 +250,25 @@ def run_tray(namespace):
         node.create_subscription(BatteryInfo,namespace+'/battery',battery_cb,10)
         pub=node.create_publisher(TrayJogTurn,topic,10)
         deadline=time.monotonic()+15
-        stable=None
         while rclpy.ok() and time.monotonic()<deadline:
             spin()
             if received:
                 raise RuntimeError('existing tray traffic; no motion sent')
             reason=check()
             if reason:
-                stable=None
+                height_window.reset()
             else:
-                stable=stable or time.monotonic()
-                if time.monotonic()-stable>=1.:
+                s,stamp=samples['status']
+                if height_window.observe(s.pod_height,stamp):
+                    height_locked=True
                     break
         else:
-            raise RuntimeError('Tray preflight refused: '+str(check()))
+            s,_=samples['status']
+            if s is not None:
+                print('Lift feedback: height={!r} measured_speed={!r} command_speed={!r}'.format(
+                    getattr(s,'pod_height',None),getattr(s,'lift_speed',None),
+                    getattr(s,'lift_cmd_speed',None)),flush=True)
+            raise RuntimeError('Tray preflight refused: '+str(check() or 'stable lift height not established'))
         print('READY: confirm free tray, stand, guards, E-stop; hold Q or E',flush=True)
         end=time.monotonic()+CONFIRM_SECONDS
         while rclpy.ok() and time.monotonic()<end:

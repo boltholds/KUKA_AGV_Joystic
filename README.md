@@ -166,3 +166,10 @@ idle samples near 0.003. The wheel command and lift limits remain 0.001,
 and idle motion state / no chassis command publisher are still required.
 This is not an OEM safety threshold. Rejected feedback now identifies
 the offending field, measured value and limit.
+
+Tray preflight additionally requires distinct fresh height samples over at least
+one second, with no departure from the initial reported height greater than
+0.0005 in the reported units through confirmation and the rest observation.
+This supplementary diagnostic restriction is not an OEM safety threshold.
+The lift speed and command limits are unchanged: investigate any refusal using
+a read-only status capture before changing thresholds.

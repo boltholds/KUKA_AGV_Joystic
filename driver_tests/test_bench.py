@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from bench_pulse import permit, message, confirmed_direction, held_loop, await_hold, HOLD_LIMIT, tray_message, tray_permit
+from bench_pulse import permit, message, confirmed_direction, held_loop, await_hold, HOLD_LIMIT, tray_message, tray_permit, TrayHeightWindow
 from bench_desktop import command, KeyboardGate, HeldInput, pad_key
 
 class BenchTests(unittest.TestCase):
@@ -78,6 +78,26 @@ class BenchTests(unittest.TestCase):
         self.status.left_speed=0.
         self.status.motion_state=1
         self.assertIn('motion state',tray_permit(*args))
+
+    def test_tray_height_window_needs_fresh_samples(self):
+        window=TrayHeightWindow()
+        self.assertFalse(window.observe(0.,0.))
+        for _ in range(10):
+            self.assertFalse(window.observe(0.,0.))
+        self.assertFalse(window.observe(.0001,.5))
+        self.assertTrue(window.observe(.0002,1.))
+        self.assertFalse(window.unchanged(.001))
+        self.assertFalse(window.observe(.001,1.5))
+        self.assertFalse(window.observe(float('nan'),2.))
+        self.assertFalse(window.unchanged(0.))
+
+    def test_tray_lift_speed_limit_unchanged(self):
+        self.status.tray_zero_confirm=True
+        self.status.rotatelimit_on=False
+        self.status.pod_angle=self.status.pod_height=0.
+        self.status.lift_speed=-.002
+        self.status.lift_cmd_speed=0.
+        self.assertIn('lift_speed',tray_permit(self.status,self.battery,.1,1,2,2))
 
     def test_remote_command_validation(self):
         self.assertIn('docker exec -i ros2runtime',command('/test','forward'))
