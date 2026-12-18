@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from bench_pulse import permit, message, confirmed_direction, held_loop, await_hold, HOLD_LIMIT, tray_message, tray_permit, TrayHeightWindow
+from bench_pulse import permit, message, confirmed_direction, held_loop, await_hold, HOLD_LIMIT, tray_message, tray_permit, TrayHeightWindow, lift_guard, lift_request
 from bench_desktop import command, KeyboardGate, HeldInput, pad_key
 
 class BenchTests(unittest.TestCase):
@@ -98,6 +98,46 @@ class BenchTests(unittest.TestCase):
         self.status.lift_speed=-.002
         self.status.lift_cmd_speed=0.
         self.assertIn('lift_speed',tray_permit(self.status,self.battery,.1,1,2,2))
+
+    def _lift_status(self):
+        s=self.status
+        s.tray_zero_confirm=True
+        s.safety_plc_state=0
+        s.task_status=0
+        s.with_shelve_status=0
+        s.agv_h=-1.5
+        s.app_id=1
+        s.last_app_id=2
+        s.pod_height=s.pod_angle=s.lift_speed=s.lift_cmd_speed=0.
+        return s
+
+    def test_lift_guard_preserves_rest_and_health(self):
+        s=self._lift_status()
+        args=(s,self.battery,.1,1,True)
+        self.assertIsNone(lift_guard(*args))
+        s.lift_speed=.012
+        self.assertIn('lift not at rest',lift_guard(*args))
+        s.lift_speed=0.
+        s.task_status=1
+        self.assertIn('task not idle',lift_guard(*args))
+        s.task_status=0
+        s.emergency_on=True
+        self.assertIn('emergency_on',lift_guard(*args))
+        s.emergency_on=False
+        self.assertIsNotNone(lift_guard(s,self.battery,.1,1,False))
+
+    def test_lift_request_observed_native_fields_and_direction(self):
+        s=self._lift_status()
+        req=lift_request(SimpleNamespace,'UP',s,1234)
+        self.assertEqual((req.cmd_type,req.operating_mode,req.safety_plc_case,req.lifting_height),(0,0,0,0))
+        self.assertEqual((req.target_heading,req.time_stamp,req.enable_start_time),(-1.5,1234,False))
+        self.assertNotIn(req.app_id,(0,s.app_id,s.last_app_id))
+        with self.assertRaises(ValueError):
+            lift_request(SimpleNamespace,'DOWN',s,1234)
+        s.with_shelve_status=1
+        self.assertEqual(lift_request(SimpleNamespace,'DOWN',s,1234).cmd_type,1)
+        with self.assertRaises(ValueError):
+            lift_request(SimpleNamespace,'UP',s,1234)
 
     def test_remote_command_validation(self):
         self.assertIn('docker exec -i ros2runtime',command('/test','forward'))

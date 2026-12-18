@@ -150,6 +150,24 @@ class MainBenchSessionTests(unittest.TestCase):
         self.assertEqual(s.intent.get_nowait(),'GO Q')
         self.assertFalse(s.request_switch('E',True))
 
+    def test_lift_mode_accepts_one_arrow_only_and_never_rearms(self):
+        s=MainBenchSession()
+        with patch('main_bench.threading.Thread'):
+            self.assertTrue(s.start(Mock(is_ready=Mock(return_value=True)),mode='lift_cycle'))
+        s.ready_until=time.monotonic()+2
+        self.assertFalse(s.begin('Q',True))
+        self.assertTrue(s.begin('UP',True))
+        self.assertEqual(s.intent.get_nowait(),'GO UP')
+        self.assertFalse(s.begin('DOWN',True))
+        self.assertFalse(s.request_switch('DOWN',True))
+        s.release()
+        self.assertIn('does not cancel',s.status)
+        self.assertFalse(s.begin('UP',True))
+        s.events.put(('log','REST_REPORTED'))
+        s.events.put(('log','Remote exit: 0'))
+        s.events.put(('done',None)); s.poll()
+        self.assertFalse(s.rearmable)
+
     def test_start_reuses_continuous_transport_only(self):
         s=MainBenchSession()
         with patch('main_bench.threading.Thread') as thread:

@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 from ros_telemetry import _remote_python
 from focus_guard import safe_focus_get
-from bench_pulse import MODES, STREAM_MODES, KEY_DIRECTIONS, TRAY_KEYS, CONFIRM_SECONDS
+from bench_pulse import MODES, STREAM_MODES, KEY_DIRECTIONS, TRAY_KEYS, LIFT_KEYS, CONFIRM_SECONDS
 
 
 def command(namespace, direction):
@@ -78,7 +78,7 @@ def worker(reader, direction, events, go, cancel, intent, held):
                     return
                 sent = True  # Never retry after an ambiguous send.
                 token = intent.get_nowait()
-                if direction in STREAM_MODES+('tray_pulse',) and held.current() != token[-1:]:
+                if direction in STREAM_MODES+('tray_pulse','lift_cycle') and held.current() != token.removeprefix('GO '):
                     events.put(('log', 'Input released before GO; no command sent.'))
                     return
                 channel.sendall((token+'\n').encode('ascii'))
@@ -114,7 +114,7 @@ class HeldInput:
         self.released=False
 
     def begin(self, key):
-        if key not in KEY_DIRECTIONS and key not in TRAY_KEYS:
+        if key not in KEY_DIRECTIONS and key not in TRAY_KEYS and key not in LIFT_KEYS:
             raise ValueError('invalid held direction')
         with self.lock:
             self.key=key
@@ -213,7 +213,7 @@ class BenchDialog:
         ttk.Label(self.window, text=f'{user}@{host}   {namespace}').pack(pady=5)
         ttk.Label(self.window, text='Held mode: one bounded 1 s stream per preparation. Physical E-stop required.').pack(pady=5)
         ttk.Checkbutton(self.window, variable=self.verified, text='Robot restrained; wheels clear; approved guards, manual operation and E-stop verified').pack(pady=5)
-        self.selector = ttk.Combobox(self.window, textvariable=self.direction, values=[mode for mode in MODES if mode not in ("continuous","tray_pulse")], state='readonly')
+        self.selector = ttk.Combobox(self.window, textvariable=self.direction, values=[mode for mode in MODES if mode not in ("continuous","tray_pulse","lift_cycle")], state='readonly')
         self.selector.pack(pady=4)
         self.prepare = ttk.Button(self.window, text='Prepare / check robot', command=self.start)
         self.prepare.pack(pady=4)

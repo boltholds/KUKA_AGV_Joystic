@@ -155,9 +155,7 @@ and no preflight tray messages; it cannot provide exclusive source arbitration
 on Foxy. Do not use the touchscreen or another controller concurrently.
 The 50 ms timeout is documented in the installed TrayJogTurn schema, not
 independently verified. After the frame the probe observes the reported angle
-and rest; hardware E-stop remains independent. Arrow keys are deliberately
-not connected to the LoadTray service until its safety case and task stopping
-semantics are verified. No changes were made to chassis control.
+and rest; hardware E-stop remains independent. Real lift commissioning is described separately below. No changes were made to chassis control.
 
 
 For the tray commissioning guard only, the measured wheel-speed diagnostic
@@ -177,6 +175,26 @@ a read-only status capture before changing thresholds.
 In Simulation, holding Up/Down moves a synthetic local lift model between
 0 and 100% (not physical travel or a KUKA speed specification). Opposing
 inputs cancel. No lift request is sent over SSH or ROS 2. In Real tray,
-lift arrows remain locked until feedback and task stopping are verified.
+lift arrows remain locked; Real lift is a separate full-cycle commissioning mode.
 The Motor lab additionally displays reported lift command, current, and
 limit feedback; these are diagnostics, not safety-rated indications.
+
+
+### Real lift — supervised single full cycle
+This separate commissioning mode uses the native screen's observed
+`load_tray` service, with its configured default travel and observed
+operating mode / PLC case. A fresh reported heading is used to request no
+heading change. Actual controller behavior has not been tested with this client.
+Select Real lift only on an unloaded, approved test bench, with local
+operator, clear lift area, and accessible independently verified hardware
+E-stop. Do not use any other controller concurrently. Prepare, then hold
+Up or Down until one request is dispatched. Each preparation dispatches at
+most one full-cycle task. The driver monitors the service response, task
+identity, reported position and rest; it does not reserve the robot or
+provide exclusive arbitration. The app ID is selected distinct from the
+current and previous reported IDs; firmware acceptance is unverified.
+The task can continue after input release, GUI close, SSH loss or a software
+error. There is NO software cancellation implemented for this mode, and
+the observation deadline is NOT a motion timeout. Verify completion locally;
+use the local hardware E-stop if needed. No automatic retry or rearming.
+The original lift rest-speed limit remains 0.001 reported units.

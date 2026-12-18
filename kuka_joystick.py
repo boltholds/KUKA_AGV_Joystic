@@ -204,7 +204,7 @@ class App:
         left = tk.Frame(body,bg=self.panel,width=350); left.pack(side="left",fill="y",expand=False,padx=(0,8)); left.pack_propagate(False)
         right = tk.Frame(body,bg=self.panel); right.pack(side="right",fill="both",expand=True,padx=(8,0))
         self.label(left,"Virtual joystick",self.panel,15).pack(pady=(12,3))
-        self.control_select=ttk.Combobox(left,textvariable=self.control_mode,values=("Simulation","Real bench","Real tray"),state="readonly",width=18)
+        self.control_select=ttk.Combobox(left,textvariable=self.control_mode,values=("Simulation","Real bench","Real tray","Real lift"),state="readonly",width=18)
         self.control_select.pack(pady=3)
         self.control_select.bind("<<ComboboxSelected>>",self.control_changed)
         self.input_hint=self.label(left,"SIM: SPACE + WASD / drag; ↑↓ lift",self.panel,10)
@@ -223,7 +223,7 @@ class App:
         self.pad.bind("<Leave>",lambda e:self.release(e))
         self.value = self.label(left,"",self.panel,11,self.accent); self.value.configure(width=33,height=2,wraplength=310); self.value.pack()
         self.motor_state = self.label(left,"",self.panel,10); self.motor_state.pack()
-        ttk.Button(left,text="Stop / cancel input",command=self.clear_input).pack(pady=(5,0))
+        ttk.Button(left,text="Clear input (not hardware stop)",command=self.clear_input).pack(pady=(5,0))
         self.sim_scales=[]
         self.sim_settings=tk.Frame(left,bg=self.panel); self.sim_settings.pack(fill="x")
         for name,var,minv,maxv in (("Sim linear (m/s)",self.max_v,.05,.3),("Sim angular (rad/s)",self.max_w,.1,.8)):
@@ -371,10 +371,13 @@ class App:
         self.ros_status.set("ROS 2 disconnected")
 
     def real_mode(self):
-        return self.control_mode.get() in ("Real bench","Real tray")
+        return self.control_mode.get() in ("Real bench","Real tray","Real lift")
 
     def tray_mode(self):
-        return self.control_mode.get()=="Real tray"
+        return self.control_mode.get() in ("Real tray","Real lift")
+
+    def lift_mode(self):
+        return self.control_mode.get()=="Real lift"
 
     def control_changed(self,event=None):
         self.clear_input()
@@ -382,8 +385,8 @@ class App:
         if self.real_mode():
             self.real_panel.pack(before=self.pad,pady=4)
             self.sim_settings.pack_forget()
-            self.input_hint.config(text="TRAY: Q/E — one short jog; lift pending" if self.tray_mode() else "REAL: hold WASD or drag pad; release to stop")
-            self.real_check.configure(text="Free tray / stand / E-stop verified" if self.tray_mode() else "Restrained stand / guards / E-stop verified")
+            self.input_hint.config(text="LIFT: ↑/↓ one full cycle; release cannot stop" if self.lift_mode() else "TRAY: Q/E — one short jog" if self.tray_mode() else "REAL: hold WASD or drag pad; release to stop")
+            self.real_check.configure(text="Unloaded lift / clear area / local E-stop verified" if self.lift_mode() else "Free tray / stand / E-stop verified" if self.tray_mode() else "Restrained stand / guards / E-stop verified")
             self.real_status.set("Not prepared — no hardware commands")
             self.view_mode.set("Robot shadow")
         else:
@@ -410,9 +413,17 @@ class App:
         if reader is None:
             self.real_status.set("Connect ROS 2 first — no second SSH login")
             return
+        if self.tray_mode() and self.lift_mode():
+            if not messagebox.askokcancel("Real lift — full cycle",
+                    "One arrow requests a complete OEM lift cycle. Releasing the key, "
+                    "closing the app or losing SSH WILL NOT cancel the task.\n\n"
+                    "Confirm the unloaded approved bench, clear pinch points and local operator "
+                    "with independently available hardware E-stop. Do not use any other controller.",
+                    parent=self.root):
+                return
         self.clear_input()
         self.view_mode.set("Robot shadow")
-        started=self.real_session.start(reader,mode="tray_pulse") if self.tray_mode() else self.real_session.start(reader)
+        started=self.real_session.start(reader,mode="lift_cycle" if self.lift_mode() else "tray_pulse") if self.tray_mode() else self.real_session.start(reader)
         if started:
             self.control_select.configure(state="disabled")
             self.real_prepare.configure(state="disabled")
@@ -486,6 +497,15 @@ class App:
             fresh=key not in self.real_pressed
             self.real_pressed.add(key)
             if self.tray_mode():
+                if self.lift_mode():
+                    if key in ("up","down") and fresh and e.widget is self.pad and self.real_session.ready():
+                        other=("DOWN" if key=="up" else "UP")
+                        allowed=(self.real_verified.get() and safe_focus_get(self.root) is self.pad
+                                 and physical_hold(key.upper(),False)
+                                 and physical_hold_state(other,False) is False
+                                 and all(physical_hold_state(k,False) is False for k in "WASDQE"))
+                        self.real_session.begin(key.upper(),allowed)
+                    return "break"
                 if key in ("q","e") and fresh and e.widget is self.pad and self.real_session.ready():
                     allowed=(self.real_verified.get() and safe_focus_get(self.root) is self.pad
                              and physical_hold(key.upper(),False)
@@ -746,7 +766,7 @@ class App:
         command=history[-1]
         v,w=command.v,command.w
         self.pose=self.driver_sim.advance(command,dt)
-        self.motor_state.config(text=("REAL TRAY · one jog" if self.tray_mode() else "REAL BENCH · hold to move") if self.real_mode() else f"SIM: {command.state} · lift {self.driver_sim.lift_fraction*100:.0f}%")
+        self.motor_state.config(text=("REAL LIFT · one full cycle" if self.lift_mode() else "REAL TRAY · one jog" if self.tray_mode() else "REAL BENCH · hold to move") if self.real_mode() else f"SIM: {command.state} · lift {self.driver_sim.lift_fraction*100:.0f}%")
         if math.hypot(self.pose[0]-self.path[-1][0],self.pose[1]-self.path[-1][1])>.015:
             self.path.append(self.pose[:2]); self.path=self.path[-1500:]
         pad_key_now=(round(x,3),round(y,3),self.real_mode())

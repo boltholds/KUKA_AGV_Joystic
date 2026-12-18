@@ -23,12 +23,12 @@ def physical_hold_state(key, mouse=False):
     Other platforms are not enabled for continuous hardware motion until their
     physical-input adapter is implemented. Failed checks never renew input.
     """
-    if key not in ('W', 'A', 'S', 'D', 'Q', 'E') or not continuous_supported():
+    if key not in ('W', 'A', 'S', 'D', 'Q', 'E', 'UP', 'DOWN') or not continuous_supported():
         return None
     try:
         import ctypes
         # GetAsyncKeyState high bit is the current state, not the toggle bit.
-        vk = (0x02 if ctypes.windll.user32.GetSystemMetrics(23) else 0x01) if mouse else ord(key)
+        vk = (0x02 if ctypes.windll.user32.GetSystemMetrics(23) else 0x01) if mouse else ({"UP":0x26,"DOWN":0x28}[key] if key in ("UP","DOWN") else ord(key))
         return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)
     except (AttributeError, OSError):
         return None

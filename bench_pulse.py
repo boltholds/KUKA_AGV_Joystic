@@ -12,13 +12,14 @@ CONFIRM_SECONDS = 20
 DIRECTIONS = {'forward': (.03, 0.), 'turn': (0., .03),
               'reverse': (-.03, 0.), 'right': (0., -.03)}
 KEY_DIRECTIONS = {'W': 'forward', 'S': 'reverse', 'A': 'turn', 'D': 'right'}
+LIFT_KEYS = {'UP': 0, 'DOWN': 1}
 TRAY_KEYS = {'Q': 1, 'E': 0} # CCW / CW, per installed TrayJogTurn.msg
 # Observed idle encoder feedback in the supplied test logs reaches +/-0.003.
 # This narrow diagnostic band applies to tray bench feedback only, never commands.
 TRAY_WHEEL_FEEDBACK_REST = .0031
 TRAY_HEIGHT_STABILITY = .0005 # additional diagnostic restriction, not an OEM limit
 STREAM_MODES = ('held', 'continuous')
-MODES = ('forward', 'turn', 'keyboard', 'tray_pulse') + STREAM_MODES
+MODES = ('forward', 'turn', 'keyboard', 'tray_pulse', 'lift_cycle') + STREAM_MODES
 HOLD_LIMIT = 1.0
 HOLD_LEASE = .12
 HOLD_PERIOD = .05
@@ -319,6 +320,170 @@ def run_tray(namespace):
         node.destroy_node()
         rclpy.shutdown()
 
+
+def lift_guard(s,b,sa,ba,service_ready,idle=True):
+    """Diagnostic checks only; physical safeguards remain independent."""
+    reason=permit(s,b,sa,ba,int(service_ready),1,False)
+    if reason:
+        return reason
+    if getattr(s,'tray_zero_confirm',None) is not True:
+        return 'tray not zero-confirmed'
+    if getattr(s,'safety_plc_state',None)!=0:
+        return 'unexpected reported PLC state'
+    for k in ('left_speed','right_speed','left_cmd_speed','right_cmd_speed','lift_speed',
+              'lift_cmd_speed','pod_height','pod_angle','agv_h'):
+        v=getattr(s,k,None)
+        if not isinstance(v,(int,float)) or not math.isfinite(v):
+            return 'invalid lift feedback: '+k
+        if k in ('left_speed','right_speed','left_cmd_speed','right_cmd_speed') and abs(v)>.001:
+            return 'chassis not at rest: '+k
+        if idle and k in ('lift_speed','lift_cmd_speed') and abs(v)>.001:
+            return 'lift not at rest: '+k
+    if idle and (s.motion_state!=0 or getattr(s,'task_status',None)!=0):
+        return 'task not idle'
+    if idle and getattr(s,'with_shelve_status',None) not in (0,1):
+        return 'unknown reported tray position'
+    return None
+
+def lift_request(cls,key,status,stamp):
+    """One native full-cycle request; no software stop or automatic retry."""
+    if key not in LIFT_KEYS:
+        raise ValueError('invalid lift key')
+    if status.with_shelve_status != (0 if key=='UP' else 1):
+        raise ValueError('requested end position already reported')
+    if not math.isfinite(status.agv_h):
+        raise ValueError('invalid heading')
+    ids=(status.app_id,status.last_app_id)
+    if any(type(x) is not int or not 0<=x<=65535 for x in ids):
+        raise ValueError('invalid task identity')
+    # Fresh nonzero app ID distinct from both reported IDs. No automatic retry.
+    app_id=max(ids)+1
+    if app_id>65535:
+        raise ValueError('app ID exhausted; no request')
+    r=cls()
+    r.cmd_type=LIFT_KEYS[key]
+    r.operating_mode=0
+    r.target_heading=float(status.agv_h) # no requested heading change
+    r.angular_velocity=0.
+    r.angular_acceleration=0.
+    r.lifting_height=0 # OEM configured full cycle, observed native screen request
+    r.safety_plc_case=0 # observed on the native screen for both directions
+    r.app_id=app_id
+    r.start_time=0
+    r.enable_start_time=False
+    r.time_stamp=stamp
+    return r
+
+def run_lift(namespace):
+    """One local-supervised full-cycle task. Release/disconnect cannot cancel it."""
+    import rclpy
+    from nav_interfaces.msg import RobotStatus, BatteryInfo, TrayJogTurn
+    from nav_interfaces.srv import LoadTray
+    rclpy.init(args=[])
+    node=rclpy.create_node('kuka_lift_bench')
+    service=namespace+'/load_tray'
+    samples={'status':(None,-math.inf),'battery':(None,-math.inf)}
+    foreign=[]
+    def status_cb(m):
+        samples['status']=(m,time.monotonic())
+    def battery_cb(m):
+        samples['battery']=(m,time.monotonic())
+    def spin():
+        rclpy.spin_once(node,timeout_sec=.01)
+    def check(idle=True):
+        s,ts=samples['status']; b,tb=samples['battery']; now=time.monotonic()
+        if foreign:
+            return 'tray traffic observed'
+        if node.count_publishers(namespace+'/cmd_vel')!=0:
+            return 'chassis command publisher present'
+        return lift_guard(s,b,now-ts,now-tb,client.service_is_ready(),idle)
+    def server_check():
+        servers=[]
+        for name,ns in node.get_node_names_and_namespaces():
+            for n,types in node.get_service_names_and_types_by_node(name,ns):
+                if n==service:
+                    if types!=['nav_interfaces/srv/LoadTray']:
+                        raise RuntimeError('unexpected load service type')
+                    servers.append((name,ns))
+        if servers!=[('base_control',namespace)]:
+            raise RuntimeError('unexpected load service server identities')
+    try:
+        node.create_subscription(RobotStatus,namespace+'/status',status_cb,10)
+        node.create_subscription(BatteryInfo,namespace+'/battery',battery_cb,10)
+        node.create_subscription(TrayJogTurn,namespace+'/tray_turn',lambda m: foreign.append(True) if not foreign else None,10)
+        client=node.create_client(LoadTray,service)
+        window=TrayHeightWindow()
+        deadline=time.monotonic()+15
+        while rclpy.ok() and time.monotonic()<deadline:
+            spin()
+            if check():
+                window.reset()
+            elif window.observe(samples['status'][0].pod_height,samples['status'][1]):
+                break
+        else:
+            raise RuntimeError('Lift preflight refused: '+str(check() or 'height not stable'))
+        server_check()
+        print('READY: confirm unloaded clear lift, local operator and hardware E-stop; hold UP or DOWN for ONE full cycle. Releasing/SSH loss will NOT cancel it.',flush=True)
+        end=time.monotonic()+CONFIRM_SECONDS
+        while rclpy.ok() and time.monotonic()<end:
+            spin()
+            reason=check()
+            if reason or not window.unchanged(samples['status'][0].pod_height):
+                raise RuntimeError('Lift preflight changed: '+str(reason or 'height changed'))
+            if select.select([sys.stdin],[],[],0)[0]:
+                line=sys.stdin.readline().strip()
+                if line not in ('GO UP','GO DOWN'):
+                    raise RuntimeError('Invalid confirmation; no lift request sent')
+                key=line.split()[1]
+                break
+        else:
+            raise RuntimeError('Lift confirmation expired; no request sent')
+        server_check()
+        reason=check()
+        if reason or not rclpy.ok() or time.monotonic()>=end or not window.unchanged(samples['status'][0].pod_height):
+            raise RuntimeError('Final lift preflight refused; no request sent')
+        initial=samples['status'][0]
+        request=lift_request(LoadTray.Request,key,initial,time.time_ns()//1000)
+        print('LIFT_REQUEST_ATTEMPTED '+key+'; one full cycle; no software cancel. Verify physically.',flush=True)
+        # Exactly once. False, timeout, lost link or exception never causes retry.
+        future=client.call_async(request)
+        accepted=False
+        seen_task=False
+        rest=TrayHeightWindow()
+        deadline=time.monotonic()+15
+        while rclpy.ok() and time.monotonic()<deadline:
+            spin()
+            reason=check(False)
+            if reason:
+                raise RuntimeError('Lift task state uncertain: '+reason+'; use local hardware stop if needed')
+            if future.done() and not accepted:
+                response=future.result()
+                if response is None or response.result is not True:
+                    raise RuntimeError('Lift request not acknowledged; verify physically; no retry')
+                accepted=True
+            s,stamp=samples['status']
+            if s.app_id==request.app_id and s.task_id!=initial.task_id:
+                seen_task=True
+                if s.cmd_type!=(4 if key=='UP' else 5) or s.task_status not in (0,1):
+                    raise RuntimeError('Unexpected lift task feedback; verify physically')
+            elif s.task_status==1:
+                raise RuntimeError('Different active task reported; verify physically')
+            at_target=s.with_shelve_status==(1 if key=='UP' else 0)
+            changed=(s.pod_height-initial.pod_height)* (1 if key=='UP' else -1)>.0005
+            if (accepted and seen_task and s.app_id==request.app_id and s.task_status==0
+                    and at_target and changed and not check()):
+                if rest.observe(s.pod_height,stamp):
+                    print('Lift feedback: initial={} final={}'.format(initial.pod_height,s.pod_height),flush=True)
+                    print('REST_REPORTED — verify physically',flush=True)
+                    return 0
+            else:
+                rest.reset()
+        raise RuntimeError('Lift completion/rest not confirmed; task may continue; verify locally, hardware stop if needed; no retry')
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
 def run(namespace, direction):
     if not re.fullmatch(r'/[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*', namespace) or direction not in MODES:
         raise ValueError('invalid namespace/direction')
@@ -326,6 +491,8 @@ def run(namespace, direction):
         raise RuntimeError('ROS_DOMAIN_ID must be 42')
     if direction=='tray_pulse':
         return run_tray(namespace)
+    if direction=='lift_cycle':
+        return run_lift(namespace)
     import rclpy
     from nav_interfaces.msg import RemoteControl, RobotStatus, BatteryInfo
     rclpy.init(args=[])
@@ -435,7 +602,7 @@ def run(namespace, direction):
 
 if __name__ == '__main__':
     if len(sys.argv) != 3:
-        raise SystemExit('usage: bench_pulse.py /namespace forward|turn|keyboard|held|continuous|tray_pulse')
+        raise SystemExit('usage: bench_pulse.py /namespace forward|turn|keyboard|held|continuous|tray_pulse|lift_cycle')
     try:
         raise SystemExit(run(sys.argv[1], sys.argv[2]))
     except Exception as exc:

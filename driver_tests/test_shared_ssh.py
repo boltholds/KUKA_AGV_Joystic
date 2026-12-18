@@ -93,3 +93,20 @@ class SharedSSHTests(unittest.TestCase):
         worker(r,'continuous',queue.Queue(),go,threading.Event(),intent,HeldInput())
         ch.sendall.assert_not_called()
         ch.close.assert_called_once()
+
+    def test_lift_worker_sends_full_key_once(self):
+        frames=[b'READY: local stand\n']; sent=[]
+        def send(frame):
+            sent.append(frame)
+            frames.append(b'REST_REPORTED\n')
+        ch=Mock(recv_ready=Mock(side_effect=lambda:bool(frames)),
+                recv=Mock(side_effect=lambda n:frames.pop(0)),
+                recv_stderr_ready=Mock(return_value=False),
+                exit_status_ready=Mock(side_effect=lambda:bool(sent) and not frames),
+                recv_exit_status=Mock(return_value=0),sendall=Mock(side_effect=send))
+        r=Mock(namespace='/ns',is_ready=Mock(return_value=True),open_control_channel=Mock(return_value=ch))
+        go=threading.Event(); go.set()
+        intent=queue.Queue(); intent.put('GO UP')
+        held=Mock(current=Mock(return_value='UP'))
+        worker(r,'lift_cycle',queue.Queue(),go,threading.Event(),intent,held)
+        self.assertEqual(sent,[b'GO UP\n'])
