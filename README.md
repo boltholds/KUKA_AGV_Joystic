@@ -102,3 +102,20 @@ The self-test checks joystick normalization, simulated kinematics, topic filteri
 - Verify the VDA adapter configuration and operating modes.
 - Add a map viewer and offline route editor.
 - Keep diagnostic monitoring separated from any subsequently validated motion-control integration.
+
+## TechVill driver core v0.1
+
+The desktop joystick now feeds the existing ramp/deadman model into the shared
+`kuka_driver` simulation core; its trajectory uses the same simulated chassis as
+the driver CLI. Real robot telemetry remains independent and cannot enable motion.
+
+```bash
+python3 -m kuka_driver simulate
+python3 kuka_joystick.py --self-test
+```
+
+See [DRIVER.md](DRIVER.md) for the architecture, standalone ROS 2 receive-only
+probe and verification steps. Live command publishing is intentionally absent:
+the native control-mode semantics and controller-level stop/timeout require
+confirmation, and hardware commissioning has not been performed. The simulator
+and software checks are not safety-rated.

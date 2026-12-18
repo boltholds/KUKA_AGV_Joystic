@@ -6,6 +6,7 @@ import time
 import tkinter as tk
 from tkinter import ttk, simpledialog
 from motor_controller import MotorController, SimulationWorker
+from kuka_driver.joystick import JoystickSimulation
 from ros_telemetry import SSHReader, DEFAULT_NS, TOPICS as ROS_TOPICS, summary as ros_summary
 from datetime import datetime, timezone
 
@@ -148,7 +149,8 @@ class App:
         self.motor = MotorController()
         self.motor_worker = SimulationWorker(self.motor)
         self.motor_worker.start()
-        self.pose = (0., 0., 0.)
+        self.driver_sim = JoystickSimulation(self.motor.max_v, self.motor.max_w)
+        self.pose = self.driver_sim.pose
         self.path = [(0., 0.)]
         self.last = time.monotonic()
         self.max_v = tk.DoubleVar(value=.2)
@@ -300,8 +302,9 @@ class App:
     def clear_input(self):
         self.keys.clear(); self.drag=False; self.xy=(0.,0.)
         self.motor.stop("input released")
+        self.driver_sim.stop()
     def reset(self):
-        self.clear_input(); self.pose=(0.,0.,0.); self.path=[(0.,0.)]
+        self.clear_input(); self.driver_sim.reset(); self.pose=self.driver_sim.pose; self.path=[(0.,0.)]
     def press(self,e):
         self.pad.focus_set(); self.drag=True; self.move(e)
     def move(self,e):
@@ -381,6 +384,7 @@ class App:
         frame=history[-1]
         lines=[
             "LOCAL SIMULATION — no command leaves this application",
+            f"Driver core: {self.driver_sim.driver.last_reason}",
             f"State: {frame.state}",
             f"Requested v={frame.target_v:+.3f} m/s  w={frame.target_w:+.3f} rad/s",
             f"Output    v={frame.v:+.3f} m/s  w={frame.w:+.3f} rad/s",
@@ -437,7 +441,7 @@ class App:
         history=self.motor.snapshot()
         command=history[-1]
         v,w=command.v,command.w
-        self.pose=step(self.pose,v,w,dt)
+        self.pose=self.driver_sim.advance(command,dt)
         self.motor_state.config(text=f"SIM: {command.state}")
         if math.hypot(self.pose[0]-self.path[-1][0],self.pose[1]-self.path[-1][1])>.015:
             self.path.append(self.pose[:2]); self.path=self.path[-1500:]
@@ -489,6 +493,7 @@ if __name__=="__main__":
         from ros_telemetry_tests import ROSTelemetryTests
         from motor_controller_tests import MotorControllerTests
         suite=unittest.TestSuite([unittest.defaultTestLoader.loadTestsFromTestCase(cls) for cls in (TelemetryTests,ROSTelemetryTests,MotorControllerTests)])
+        suite.addTests(unittest.defaultTestLoader.discover("driver_tests", pattern="test*.py"))
         result=unittest.TextTestRunner(verbosity=2).run(suite)
         sys.exit(not result.wasSuccessful())
     else:
