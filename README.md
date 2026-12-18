@@ -158,3 +158,11 @@ independently verified. After the frame the probe observes the reported angle
 and rest; hardware E-stop remains independent. Arrow keys are deliberately
 not connected to the LoadTray service until its safety case and task stopping
 semantics are verified. No changes were made to chassis control.
+
+
+For the tray commissioning guard only, the measured wheel-speed diagnostic
+band is 0.0031 in firmware-reported units, based on previously observed
+idle samples near 0.003. The wheel command and lift limits remain 0.001,
+and idle motion state / no chassis command publisher are still required.
+This is not an OEM safety threshold. Rejected feedback now identifies
+the offending field, measured value and limit.

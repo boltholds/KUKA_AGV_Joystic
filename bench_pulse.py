@@ -13,6 +13,9 @@ DIRECTIONS = {'forward': (.03, 0.), 'turn': (0., .03),
               'reverse': (-.03, 0.), 'right': (0., -.03)}
 KEY_DIRECTIONS = {'W': 'forward', 'S': 'reverse', 'A': 'turn', 'D': 'right'}
 TRAY_KEYS = {'Q': 1, 'E': 0} # CCW / CW, per installed TrayJogTurn.msg
+# Observed idle encoder feedback in the supplied test logs reaches +/-0.003.
+# This narrow diagnostic band applies to tray bench feedback only, never commands.
+TRAY_WHEEL_FEEDBACK_REST = .0031
 STREAM_MODES = ('held', 'continuous')
 MODES = ('forward', 'turn', 'keyboard', 'tray_pulse') + STREAM_MODES
 HOLD_LIMIT = 1.0
@@ -142,10 +145,14 @@ def tray_message(cls, key):
 
 
 def tray_permit(status,battery,status_age,battery_age,publishers,subscribers,idle=True):
+    # Keep all health/endpoint/finite checks. Apply separate command and
+    # measured wheel limits here rather than the chassis-specific idle test.
     reason=permit(status,battery,status_age,battery_age,publishers,subscribers,
-                  idle,expected_endpoints=(2,2))
+                  False,expected_endpoints=(2,2))
     if reason:
         return reason
+    if idle and getattr(status,'motion_state',None)!=0:
+        return 'motion state not idle: '+str(getattr(status,'motion_state',None))
     if getattr(status,'tray_zero_confirm',None) is not True:
         return 'tray not zero-confirmed'
     if getattr(status,'rotatelimit_on',None) is not False:
@@ -155,8 +162,11 @@ def tray_permit(status,battery,status_age,battery_age,publishers,subscribers,idl
         v=getattr(status,k,None)
         if not isinstance(v,(int,float)) or not math.isfinite(v):
             return 'invalid auxiliary feedback: '+k
-        if k not in ('pod_angle','pod_height') and abs(v)>.001:
-            return 'chassis or lift not stationary'
+        if k in ('pod_angle','pod_height'):
+            continue
+        limit=TRAY_WHEEL_FEEDBACK_REST if k in ('left_speed','right_speed') else .001
+        if abs(v)>limit:
+            return '{} not at rest: {:.6f} (limit {:.4f})'.format(k,v,limit)
     return None
 
 
@@ -242,7 +252,7 @@ def run_tray(namespace):
         pub.publish(m)
         print('TRAY_PULSE_SENT '+key+'; one frame; timeout requested, not safety stop',flush=True)
         deadline=time.monotonic()+3.
-        stable=None; last_stamp=None; last_angle=None; count=0
+        stable=None; last_stamp=None; anchor_angle=None; count=0
         while rclpy.ok() and time.monotonic()<deadline:
             spin()
             if len(received)>1 or (received and (abs(received[0][0]-expected[0])>1e-6
@@ -251,14 +261,14 @@ def run_tray(namespace):
             reason=check()
             s,stamp=samples['status']
             if reason:
-                stable=None; count=0
+                stable=None; anchor_angle=None; count=0
             elif stamp!=last_stamp:
                 angle=s.pod_angle
-                if last_angle is not None and abs(math.remainder(angle-last_angle,2*math.pi))<=.001:
-                    stable=stable or stamp; count+=1
+                if anchor_angle is None or abs(math.remainder(angle-anchor_angle,2*math.pi))>.001:
+                    anchor_angle=angle; stable=stamp; count=1
                 else:
-                    stable=None; count=0
-                last_angle=angle; last_stamp=stamp
+                    count+=1
+                last_stamp=stamp
                 if stable is not None and stamp-stable>=.3 and count>=3:
                     print('Tray angle feedback: initial={} final={}'.format(before,angle),flush=True)
                     print('REST_REPORTED — verify physically',flush=True)

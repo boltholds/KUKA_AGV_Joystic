@@ -60,6 +60,25 @@ class BenchTests(unittest.TestCase):
         self.status.lift_speed=0.
         self.assertIsNotNone(tray_permit(self.status,self.battery,.1,1,3,2))
 
+    def test_tray_distinguishes_observed_encoder_noise_from_commands(self):
+        self.status.tray_zero_confirm=True
+        self.status.rotatelimit_on=False
+        self.status.pod_angle=self.status.pod_height=0.
+        self.status.lift_speed=self.status.lift_cmd_speed=0.
+        self.status.left_speed=-.003000000026
+        args=(self.status,self.battery,.1,1,2,2)
+        self.assertIsNone(tray_permit(*args))
+        # Existing chassis preflight remains unchanged.
+        self.assertIsNotNone(self.check())
+        self.status.left_cmd_speed=.002
+        self.assertIn('left_cmd_speed',tray_permit(*args))
+        self.status.left_cmd_speed=0.
+        self.status.left_speed=.004
+        self.assertIn('left_speed',tray_permit(*args))
+        self.status.left_speed=0.
+        self.status.motion_state=1
+        self.assertIn('motion state',tray_permit(*args))
+
     def test_remote_command_validation(self):
         self.assertIn('docker exec -i ros2runtime',command('/test','forward'))
         with self.assertRaises(ValueError):
