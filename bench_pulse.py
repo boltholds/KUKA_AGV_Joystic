@@ -8,7 +8,17 @@ import time
 
 PULSE_SECONDS = .1
 CONFIRM_SECONDS = 20
-DIRECTIONS = {'forward': (.03, 0.), 'turn': (0., .03)}
+DIRECTIONS = {'forward': (.03, 0.), 'turn': (0., .03),
+              'reverse': (-.03, 0.), 'right': (0., -.03)}
+KEY_DIRECTIONS = {'W': 'forward', 'S': 'reverse', 'A': 'turn', 'D': 'right'}
+MODES = ('forward', 'turn', 'keyboard')
+
+def confirmed_direction(mode, token):
+    if mode == 'keyboard' and token.startswith('GO ') and token[3:] in KEY_DIRECTIONS:
+        return KEY_DIRECTIONS[token[3:]]
+    if mode in ('forward', 'turn') and token == 'GO':
+        return mode
+    raise ValueError('Unexpected confirmation token')
 
 
 def permit(status, battery, status_age, battery_age, publishers, subscribers, idle=True):
@@ -47,7 +57,7 @@ def permit(status, battery, status_age, battery_age, publishers, subscribers, id
 def message(cls, direction=None):
     m = cls()
     m.max_vx, m.max_wx = DIRECTIONS[direction] if direction else (0., 0.)
-    m.max_acc = .5 if direction == 'forward' else 1.5
+    m.max_acc = .5 if direction in ('forward', 'reverse') else 1.5
     m.max_wx_acc = .4
     m.delay_ms = 100
     m.remoter_mode = 0
@@ -56,7 +66,7 @@ def message(cls, direction=None):
 
 
 def run(namespace, direction):
-    if not re.fullmatch(r'/[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*', namespace) or direction not in DIRECTIONS:
+    if not re.fullmatch(r'/[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*', namespace) or direction not in MODES:
         raise ValueError('invalid namespace/direction')
     if os.environ.get('ROS_DOMAIN_ID') != '42':
         raise RuntimeError('ROS_DOMAIN_ID must be 42')
@@ -95,7 +105,7 @@ def run(namespace, direction):
         if reason or not rclpy.ok():
             raise RuntimeError('Preflight refused: '+str(reason))
         deadline = time.monotonic()+CONFIRM_SECONDS
-        print('READY: confirm local stand, guards, E-stop, then type GO within {} seconds'.format(CONFIRM_SECONDS), flush=True)
+        print('READY: confirm local stand, guards, E-stop, then type {} within {} seconds'.format('GO W/A/S/D (one)' if direction == 'keyboard' else 'GO', CONFIRM_SECONDS), flush=True)
         confirmed = False
         while time.monotonic() < deadline and rclpy.ok():
             spin()
@@ -106,8 +116,10 @@ def run(namespace, direction):
                 line = sys.stdin.readline()
                 if not line:
                     raise RuntimeError('Control input closed (EOF); no motion sent')
-                if line.strip() != 'GO':
-                    raise RuntimeError('Unexpected confirmation token; no motion sent')
+                try:
+                    selected_direction = confirmed_direction(direction, line.strip())
+                except ValueError as exc:
+                    raise RuntimeError(str(exc)+'; no motion sent')
                 confirmed = True
                 break
         if not confirmed or time.monotonic() >= deadline:
@@ -117,7 +129,7 @@ def run(namespace, direction):
             raise RuntimeError('Final preflight refused: '+str(reason)+'; no motion sent')
         sent = True
         deadline = time.monotonic()+PULSE_SECONDS
-        pub.publish(message(RemoteControl, direction))
+        pub.publish(message(RemoteControl, selected_direction))
         while rclpy.ok() and time.monotonic() < deadline:
             spin()
             if check(idle=False):
@@ -129,7 +141,7 @@ def run(namespace, direction):
                     pub.publish(message(RemoteControl))
                     spin()
                     time.sleep(.05)
-                print('PULSE_ATTEMPTED; ZERO_SENT — software request, not safety stop', flush=True)
+                print('PULSE_ATTEMPTED '+selected_direction+'; ZERO_SENT — software request, not safety stop', flush=True)
                 deadline = time.monotonic()+3
                 stable_since = None
                 while rclpy.ok() and time.monotonic() < deadline:
@@ -156,5 +168,5 @@ def run(namespace, direction):
 
 if __name__ == '__main__':
     if len(sys.argv) != 3:
-        raise SystemExit('usage: bench_pulse.py /namespace forward|turn')
+        raise SystemExit('usage: bench_pulse.py /namespace forward|turn|keyboard')
     raise SystemExit(run(sys.argv[1], sys.argv[2]))

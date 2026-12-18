@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
-from bench_pulse import permit, message
-from bench_desktop import command
+from bench_pulse import permit, message, confirmed_direction
+from bench_desktop import command, KeyboardGate
 
 class BenchTests(unittest.TestCase):
     def setUp(self):
@@ -32,7 +32,7 @@ class BenchTests(unittest.TestCase):
         self.status.left_cmd_speed=float('nan')
         self.assertIsNotNone(self.check(idle=False))
     def test_fixed_messages(self):
-        for direction, expected in [('forward',(.03,0.)),('turn',(0.,.03)),(None,(0.,0.))]:
+        for direction, expected in [('forward',(.03,0.)),('turn',(0.,.03)),('reverse',(-.03,0.)),('right',(0.,-.03)),(None,(0.,0.))]:
             m=message(SimpleNamespace,direction)
             self.assertEqual((m.max_vx,m.max_wx),expected)
             self.assertEqual((m.delay_ms,m.remoter_mode,m.remoter_angle),(100,0,0))
@@ -46,7 +46,7 @@ class BenchTests(unittest.TestCase):
             command('/test','unsafe')
 
 class BenchRunTests(unittest.TestCase):
-    def run_mock(self, confirm='GO', fail_publish=False):
+    def run_mock(self, confirm='GO', fail_publish=False, mode='forward', expected_error=None):
         import io
         import sys
         import types
@@ -88,11 +88,12 @@ class BenchRunTests(unittest.TestCase):
              patch.object(bench_pulse.time,'sleep',lambda dt:None), \
              patch.object(bench_pulse.select,'select',lambda *args:([True] if confirm is not None else [],[],[])), \
              patch.object(sys,'stdin',io.StringIO('' if confirm in (None,'EOF') else confirm+'\n')), redirect_stdout(io.StringIO()):
-            if confirm != 'GO' or fail_publish:
-                expected = 'Confirmation expired' if confirm is None else 'Control input closed' if confirm == 'EOF' else 'Unexpected confirmation' if confirm != 'GO' else 'mock publish failure'
-                with self.assertRaisesRegex(RuntimeError, expected): bench_pulse.run('/test','forward')
+            if expected_error is None and (confirm in (None,'EOF','NO') or fail_publish):
+                expected_error = 'Confirmation expired' if confirm is None else 'Control input closed' if confirm == 'EOF' else 'Unexpected confirmation' if confirm == 'NO' else 'mock publish failure'
+            if expected_error:
+                with self.assertRaisesRegex(RuntimeError, expected_error): bench_pulse.run('/test',mode)
             else:
-                self.assertEqual(bench_pulse.run('/test','forward'),0)
+                self.assertEqual(bench_pulse.run('/test',mode),0)
         return frames
     def test_exact_pulse_and_zeros(self):
         self.assertEqual(self.run_mock(),[(.03,0.)]+[(0.,0.)]*5)
@@ -103,3 +104,34 @@ class BenchRunTests(unittest.TestCase):
         self.assertEqual(self.run_mock('EOF'),[])
     def test_zero_on_publish_exception(self):
         self.assertEqual(self.run_mock(fail_publish=True),[(.03,0.)]+[(0.,0.)]*5)
+
+    def test_keyboard_all_directions_one_pulse(self):
+        for key, expected in [('W',(.03,0.)),('S',(-.03,0.)),('A',(0.,.03)),('D',(0.,-.03))]:
+            with self.subTest(key=key):
+                self.assertEqual(self.run_mock('GO '+key,mode='keyboard'),[expected]+[(0.,0.)]*5)
+    def test_keyboard_rejects_plain_go_and_multiple_keys(self):
+        for token in ('GO','GO W A','GO X','GO w'):
+            self.assertEqual(self.run_mock(token,mode='keyboard',expected_error='Unexpected confirmation'),[])
+        self.assertEqual(self.run_mock('GO W',mode='forward',expected_error='Unexpected confirmation'),[])
+
+class KeyboardGateTests(unittest.TestCase):
+    def test_requires_fresh_space_then_direction(self):
+        gate=KeyboardGate()
+        gate.press('space'); gate.prepare()
+        self.assertIsNone(gate.press('w'))
+        gate.release('w'); gate.release('space')
+        self.assertIsNone(gate.press('space'))
+        self.assertEqual(gate.press('w'),'GO W')
+        self.assertIsNone(gate.press('w'))
+        gate.release('w'); self.assertIsNone(gate.press('d'))
+    def test_no_direction_before_ready_or_after_invalidate(self):
+        gate=KeyboardGate()
+        gate.press('space'); self.assertIsNone(gate.press('a'))
+        gate.release('a'); gate.release('space')
+        gate.prepare(); gate.press('space'); gate.invalidate()
+        self.assertIsNone(gate.press('a'))
+    def test_preheld_direction_does_not_arm(self):
+        gate=KeyboardGate(); gate.press('s'); gate.prepare(); gate.press('space')
+        self.assertIsNone(gate.press('d'))
+        gate.release('s'); gate.release('d'); gate.release('space'); gate.press('space')
+        self.assertEqual(gate.press('d'),'GO D')
