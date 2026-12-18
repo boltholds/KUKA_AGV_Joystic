@@ -35,6 +35,16 @@ class MainBenchSessionTests(unittest.TestCase):
         s.events.put(('done',None)); self.assertEqual(s.poll(),(False,True))
         self.assertFalse(s.busy); self.assertFalse(s.ready()); self.assertIn('REST_REPORTED',s.log)
 
+    def test_remote_exit_does_not_hide_specific_error(self):
+        s=MainBenchSession(); s.busy=True
+        s.events.put(('log','CONTROL_ERROR: STOP NOT CONFIRMED: wheels or command not at rest'))
+        s.events.put(('log','Traceback ...\nRuntimeError: generic error'))
+        s.events.put(('log','Remote exit: 1'))
+        s.events.put(('done',None))
+        self.assertEqual(s.poll(),(False,True))
+        self.assertIn('STOP NOT CONFIRMED: wheels or command not at rest',s.status)
+        self.assertFalse(s.ready())
+
     def test_expired_input_cannot_revive(self):
         s=MainBenchSession(); s.busy=True; s.ready_until=time.monotonic()+10
         self.assertTrue(s.begin('A',True))

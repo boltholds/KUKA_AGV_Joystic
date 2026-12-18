@@ -21,6 +21,7 @@ class MainBenchSession:
         self.cancel=threading.Event()
         self.log=collections.deque(maxlen=80)
         self.status='Not prepared'
+        self.error=None
         self.active_key=None
 
     def start(self,reader):
@@ -32,6 +33,7 @@ class MainBenchSession:
         self.events=queue.Queue(); self.intent=queue.Queue(maxsize=1)
         self.go=threading.Event(); self.cancel=threading.Event()
         self.log.clear()
+        self.error=None
         self.status='Preparing — no motion sent'
         threading.Thread(target=worker,args=(reader,'continuous',self.events,self.go,self.cancel,self.intent,self.held),daemon=True).start()
         return True
@@ -76,13 +78,18 @@ class MainBenchSession:
                 ready_event=True
             elif kind=='log':
                 self.log.append(str(value))
+                for line in str(value).splitlines():
+                    if line.startswith('CONTROL_ERROR:'):
+                        self.error=line.partition(':')[2].strip()
+                    elif line.startswith(('RuntimeError:', 'ValueError:', 'SSH/ROS error:')) and self.error is None:
+                        self.error=line.partition(':')[2].strip()
                 if 'Remote exit:' in value or 'REST_REPORTED' in value or 'Error' in value or 'refused' in value:
                     self.status=str(value)
             elif kind=='done':
                 self.held.stop(); self.active_key=None
                 self.busy=False; self.ready_until=0.
                 last=next((x for x in reversed(self.log) if 'Remote exit:' in x or 'error:' in x.lower() or 'refused' in x.lower() or 'no motion sent' in x.lower()),None)
-                self.status=(last+' — ' if last else '')+'Session ended; verify rest'
+                self.status=(self.error+' — ' if self.error else (last+' — ' if last else ''))+'Session ended; verify rest'
                 done_event=True
         if self.ready():
             self.status='READY — hold WASD or drag pad ({} s)'.format(int(self.ready_until-time.monotonic())+1)

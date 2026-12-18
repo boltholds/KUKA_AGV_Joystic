@@ -105,14 +105,16 @@ def held_loop(direction, publish, spin, check, ok, renew=await_hold, *, duration
         slot = min(deadline, time.monotonic()+HOLD_PERIOD)
         while ok() and time.monotonic() < slot:
             spin()
-            if check(idle=False):
-                return 'preflight changed'
+            reason = check(idle=False)
+            if reason:
+                return 'preflight changed: '+reason
         if time.monotonic() >= deadline:
             return 'session limit'
         seq += 1
         lease = min(deadline, time.monotonic()+HOLD_LEASE)
         if not renew(seq, direction, lease, spin, check, ok):
-            return 'input released / lease expired / guard changed'
+            reason = check(idle=False)
+            return 'guard changed: '+reason if reason else 'input released / lease expired'
     return 'session ended / guard changed'
 
 
@@ -202,9 +204,11 @@ def run(namespace, direction):
                 print('PULSE_ATTEMPTED '+selected_direction+'; ZERO_SENT — software request, not safety stop; '+outcome, flush=True)
                 deadline = time.monotonic()+3
                 stable_since = None
+                rest_reason = 'ROS stopped before rest confirmation'
                 while rclpy.ok() and time.monotonic() < deadline:
                     spin()
-                    if check() is None:
+                    rest_reason = check()
+                    if rest_reason is None:
                         if stable_since is None:
                             stable_since = time.monotonic()
                         if time.monotonic()-stable_since >= .3:
@@ -214,7 +218,9 @@ def run(namespace, direction):
                 else:
                     for item in buffered:
                         print('Feedback:', item, flush=True)
-                    raise RuntimeError('STOP NOT CONFIRMED — use hardware E-stop if needed')
+                    reason = rest_reason or 'rest stability interval not reached'
+                    print('CONTROL_ERROR: STOP NOT CONFIRMED: '+reason, flush=True)
+                    raise RuntimeError('STOP NOT CONFIRMED: '+reason+' — use hardware E-stop if needed')
                 for item in buffered:
                     print('Feedback:', item, flush=True)
                 print('REST_REPORTED — verify physically', flush=True)
@@ -227,4 +233,8 @@ def run(namespace, direction):
 if __name__ == '__main__':
     if len(sys.argv) != 3:
         raise SystemExit('usage: bench_pulse.py /namespace forward|turn|keyboard|held|continuous')
-    raise SystemExit(run(sys.argv[1], sys.argv[2]))
+    try:
+        raise SystemExit(run(sys.argv[1], sys.argv[2]))
+    except Exception as exc:
+        print('CONTROL_ERROR: '+str(exc), flush=True)
+        raise

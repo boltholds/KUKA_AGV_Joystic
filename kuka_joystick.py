@@ -246,6 +246,8 @@ class App:
         ros,ros_raw=ttk.Frame(notebook),ttk.Frame(notebook)
         motor_tab=ttk.Frame(notebook)
         notebook.add(motor_tab,text="Motor lab")
+        motor_bar=ttk.Frame(motor_tab); motor_bar.pack(fill="x",padx=4,pady=4)
+        ttk.Button(motor_bar,text="Copy control log",command=self.copy_control_log).pack(side="right")
         self.motor_text=self.text_view(motor_tab)
         notebook.add(ros,text="ROS 2 state")
         notebook.add(ros_raw,text="ROS 2 JSON")
@@ -291,6 +293,10 @@ class App:
         widget.insert("1.0",value); widget.configure(state="disabled")
         widget.yview_moveto(position)
         self.rendered[widget]=value
+
+    def copy_control_log(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.real_session.status+"\n"+"\n".join(self.real_session.log))
 
     def copy_json(self):
         record=self.messages.get(self.raw_topic.get())
@@ -572,7 +578,7 @@ class App:
         else:
             lines.append("Waiting for ROS 2 status")
         if self.real_session.log:
-            lines.extend(["","MAIN REAL BENCH LOG",*list(self.real_session.log)[-20:]])
+            lines[0:0]=["MAIN REAL BENCH LOG",self.real_session.status,*list(self.real_session.log)[-20:],""]
         lines.extend(["","LOCAL COMMAND LOG (latest 12 frames)",
                       "   seq       target v/w          output v/w       state"])
         for item in history[-12:]:

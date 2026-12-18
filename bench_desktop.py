@@ -66,7 +66,10 @@ def worker(reader, direction, events, go, cancel, intent, held):
                     raise RuntimeError('oversized response')
             if channel.recv_stderr_ready():
                 events.put(('log', channel.recv_stderr(8192).decode('utf-8','replace')))
-            if channel.exit_status_ready() and not channel.recv_ready():
+            if channel.exit_status_ready() and not channel.recv_ready() and not channel.recv_stderr_ready():
+                if buf:
+                    events.put(('log',buf.decode('utf-8','replace')))
+                    buf=b''
                 events.put(('log', 'Remote exit: '+str(channel.recv_exit_status())))
                 return
             if ready and go.is_set() and not sent and not cancel.is_set():
