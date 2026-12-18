@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
-from bench_pulse import permit, message, confirmed_direction
-from bench_desktop import command, KeyboardGate
+from bench_pulse import permit, message, confirmed_direction, held_loop, await_hold, HOLD_LIMIT
+from bench_desktop import command, KeyboardGate, HeldInput, pad_key
 
 class BenchTests(unittest.TestCase):
     def setUp(self):
@@ -82,7 +82,10 @@ class BenchRunTests(unittest.TestCase):
         msg=types.ModuleType('nav_interfaces.msg')
         msg.RemoteControl=msg.RobotStatus=msg.BatteryInfo=SimpleNamespace
         nav=types.ModuleType('nav_interfaces'); nav.msg=msg
-        with patch.dict(sys.modules,{'rclpy':ros,'nav_interfaces':nav,'nav_interfaces.msg':msg}), \
+        original_loop=bench_pulse.held_loop
+        def mock_held(*args):
+            return original_loop(*args,renew=lambda *a:False)
+        with patch.object(bench_pulse,'held_loop',mock_held), patch.dict(sys.modules,{'rclpy':ros,'nav_interfaces':nav,'nav_interfaces.msg':msg}), \
              patch.dict('os.environ',{'ROS_DOMAIN_ID':'42'}), \
              patch.object(bench_pulse.time,'monotonic',lambda:clock[0]), \
              patch.object(bench_pulse.time,'sleep',lambda dt:None), \
@@ -109,6 +112,8 @@ class BenchRunTests(unittest.TestCase):
         for key, expected in [('W',(.03,0.)),('S',(-.03,0.)),('A',(0.,.03)),('D',(0.,-.03))]:
             with self.subTest(key=key):
                 self.assertEqual(self.run_mock('GO '+key,mode='keyboard'),[expected]+[(0.,0.)]*5)
+    def test_held_release_runs_zero_cleanup(self):
+        self.assertEqual(self.run_mock('GO W',mode='held'),[(.03,0.)]+[(0.,0.)]*5)
     def test_keyboard_rejects_plain_go_and_multiple_keys(self):
         for token in ('GO','GO W A','GO X','GO w'):
             self.assertEqual(self.run_mock(token,mode='keyboard',expected_error='Unexpected confirmation'),[])
@@ -135,3 +140,66 @@ class KeyboardGateTests(unittest.TestCase):
         self.assertIsNone(gate.press('d'))
         gate.release('s'); gate.release('d'); gate.release('space'); gate.press('space')
         self.assertEqual(gate.press('d'),'GO D')
+
+class HeldModeTests(unittest.TestCase):
+    def test_pad_mapping_and_deadzone(self):
+        for xy,key in [((100,100),None),((100,40),'W'),((40,100),'A'),((160,100),'D'),((100,160),'S'),((0,0),None)]:
+            self.assertEqual(pad_key(*xy),key)
+
+    def test_input_expiry_cannot_resurrect(self):
+        from unittest.mock import patch
+        clock=[0.]
+        state=HeldInput()
+        with patch('bench_desktop.time.monotonic',lambda:clock[0]):
+            state.begin('W'); self.assertEqual(state.current(),'W')
+            clock[0]=.1; state.refresh(); self.assertEqual(state.current(),'W')
+            clock[0]=.3; self.assertIsNone(state.current()); state.refresh()
+            self.assertIsNone(state.current())
+            state.begin('D'); state.stop(); self.assertIsNone(state.current())
+
+    def test_held_renewals_bounded(self):
+        from unittest.mock import patch
+        clock=[0.]; frames=[]; sequences=[]
+        def spin(): clock[0]+=.01
+        def renew(seq,direction,end,spin,check,ok):
+            sequences.append(seq); return True
+        with patch('bench_pulse.time.monotonic',lambda:clock[0]):
+            held_loop('forward',lambda d:frames.append((clock[0],d)),spin,lambda **kw:None,lambda:True,renew)
+        self.assertGreater(len(frames),2)
+        self.assertTrue(all(t<HOLD_LIMIT and d=='forward' for t,d in frames))
+        self.assertLessEqual(len(frames),22)
+        self.assertEqual(sequences,list(range(1,len(sequences)+1)))
+
+    def test_hold_release_no_second_publish(self):
+        from unittest.mock import patch
+        clock=[0.]; frames=[]
+        def spin(): clock[0]+=.01
+        with patch('bench_pulse.time.monotonic',lambda:clock[0]):
+            held_loop('forward',frames.append,spin,lambda **kw:None,lambda:True,lambda *a:False)
+        self.assertEqual(frames,['forward'])
+
+    def test_hold_guard_change_stops_renewal(self):
+        from unittest.mock import patch
+        clock=[0.]; frames=[]
+        def spin(): clock[0]+=.01
+        with patch('bench_pulse.time.monotonic',lambda:clock[0]):
+            held_loop('forward',frames.append,spin,lambda **kw:'fault' if clock[0]>.02 else None,lambda:True,lambda *a:True)
+        self.assertEqual(frames,['forward'])
+
+    def test_challenge_rejects_stale_and_multiple_tokens(self):
+        from unittest.mock import patch
+        import io
+        from contextlib import redirect_stdout
+        for response,expected in [(b'HOLD 2 forward\n',True),(b'HOLD 1 forward\n',False),(b'STOP\n',False),(b'HOLD 2 forward\nHOLD 3 forward\n',False),(b'',False)]:
+            with self.subTest(response=response), patch('bench_pulse.time.monotonic',return_value=0.), patch('bench_pulse.select.select',return_value=([True],[],[])), patch('bench_pulse.os.read',return_value=response), patch('bench_pulse.sys.stdin',SimpleNamespace(fileno=lambda:0)), redirect_stdout(io.StringIO()):
+                self.assertEqual(await_hold(2,'forward',.12,lambda:None,lambda **kw:None,lambda:True),expected)
+
+    def test_challenge_times_out_without_reply(self):
+        from unittest.mock import patch
+        import io
+        from contextlib import redirect_stdout
+        clock=[0.]
+        def spin(): clock[0]+=.01
+        with patch('bench_pulse.time.monotonic',lambda:clock[0]), patch('bench_pulse.select.select',return_value=([],[],[])), redirect_stdout(io.StringIO()):
+            self.assertFalse(await_hold(1,'forward',.12,spin,lambda **kw:None,lambda:True))
+        self.assertGreaterEqual(clock[0],.12)

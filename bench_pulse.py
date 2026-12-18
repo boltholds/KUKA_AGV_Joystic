@@ -11,10 +11,13 @@ CONFIRM_SECONDS = 20
 DIRECTIONS = {'forward': (.03, 0.), 'turn': (0., .03),
               'reverse': (-.03, 0.), 'right': (0., -.03)}
 KEY_DIRECTIONS = {'W': 'forward', 'S': 'reverse', 'A': 'turn', 'D': 'right'}
-MODES = ('forward', 'turn', 'keyboard')
+MODES = ('forward', 'turn', 'keyboard', 'held')
+HOLD_LIMIT = 1.0
+HOLD_LEASE = .12
+HOLD_PERIOD = .05
 
 def confirmed_direction(mode, token):
-    if mode == 'keyboard' and token.startswith('GO ') and token[3:] in KEY_DIRECTIONS:
+    if mode in ('keyboard', 'held') and token.startswith('GO ') and token[3:] in KEY_DIRECTIONS:
         return KEY_DIRECTIONS[token[3:]]
     if mode in ('forward', 'turn') and token == 'GO':
         return mode
@@ -65,6 +68,52 @@ def message(cls, direction=None):
     return m
 
 
+def await_hold(seq, direction, end, spin, check, ok):
+    """One outstanding challenge; no queued renewals, no automatic resume."""
+    expected = 'HOLD {} {}'.format(seq, direction)
+    # The desktop responds to a challenge only while the UI still holds input.
+    print('NEXT {}'.format(seq), flush=True)
+    buf = b''
+    while ok() and time.monotonic() < end:
+        spin()
+        if check(idle=False):
+            return False
+        if select.select([sys.stdin], [], [], 0)[0]:
+            block = os.read(sys.stdin.fileno(), 128)
+            if not block:
+                return False
+            buf += block
+            if len(buf) > 128:
+                return False
+            if b'\n' in buf:
+                # Reject multiple/partial trailing frames, wrong seq and STOP.
+                return time.monotonic() < end and buf == (expected+'\n').encode('ascii')
+    return False
+
+
+def held_loop(direction, publish, spin, check, ok, renew=await_hold):
+    """Bound the bench stream even if the desktop continues renewing it.
+
+    This is a software lease, not an MCU or safety-rated watchdog.
+    """
+    deadline = time.monotonic()+HOLD_LIMIT
+    seq = 0
+    while ok() and time.monotonic() < deadline and not check(idle=False):
+        publish(direction)
+        slot = min(deadline, time.monotonic()+HOLD_PERIOD)
+        while ok() and time.monotonic() < slot:
+            spin()
+            if check(idle=False):
+                return 'preflight changed'
+        if time.monotonic() >= deadline:
+            return 'session limit'
+        seq += 1
+        lease = min(deadline, time.monotonic()+HOLD_LEASE)
+        if not renew(seq, direction, lease, spin, check, ok):
+            return 'input released / lease expired / guard changed'
+    return 'session ended / guard changed'
+
+
 def run(namespace, direction):
     if not re.fullmatch(r'/[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*', namespace) or direction not in MODES:
         raise ValueError('invalid namespace/direction')
@@ -79,6 +128,7 @@ def run(namespace, direction):
     feedback = None
     buffered = []
     sent = False
+    outcome = 'interrupted'
     try:
         def status_cb(msg):
             nonlocal feedback
@@ -105,7 +155,7 @@ def run(namespace, direction):
         if reason or not rclpy.ok():
             raise RuntimeError('Preflight refused: '+str(reason))
         deadline = time.monotonic()+CONFIRM_SECONDS
-        print('READY: confirm local stand, guards, E-stop, then type {} within {} seconds'.format('GO W/A/S/D (one)' if direction == 'keyboard' else 'GO', CONFIRM_SECONDS), flush=True)
+        print('READY: confirm local stand, guards, E-stop, then type {} within {} seconds'.format('GO W/A/S/D (one)' if direction in ('keyboard','held') else 'GO', CONFIRM_SECONDS), flush=True)
         confirmed = False
         while time.monotonic() < deadline and rclpy.ok():
             spin()
@@ -128,12 +178,16 @@ def run(namespace, direction):
         if reason or not rclpy.ok():
             raise RuntimeError('Final preflight refused: '+str(reason)+'; no motion sent')
         sent = True
-        deadline = time.monotonic()+PULSE_SECONDS
-        pub.publish(message(RemoteControl, selected_direction))
-        while rclpy.ok() and time.monotonic() < deadline:
-            spin()
-            if check(idle=False):
-                break
+        if direction == 'held':
+            outcome = held_loop(selected_direction, lambda d: pub.publish(message(RemoteControl,d)), spin, check, rclpy.ok)
+        else:
+            outcome = 'single pulse'
+            deadline = time.monotonic()+PULSE_SECONDS
+            pub.publish(message(RemoteControl, selected_direction))
+            while rclpy.ok() and time.monotonic() < deadline:
+                spin()
+                if check(idle=False):
+                    break
     finally:
         try:
             if sent:
@@ -141,7 +195,7 @@ def run(namespace, direction):
                     pub.publish(message(RemoteControl))
                     spin()
                     time.sleep(.05)
-                print('PULSE_ATTEMPTED '+selected_direction+'; ZERO_SENT — software request, not safety stop', flush=True)
+                print('PULSE_ATTEMPTED '+selected_direction+'; ZERO_SENT — software request, not safety stop; '+outcome, flush=True)
                 deadline = time.monotonic()+3
                 stable_since = None
                 while rclpy.ok() and time.monotonic() < deadline:
@@ -168,5 +222,5 @@ def run(namespace, direction):
 
 if __name__ == '__main__':
     if len(sys.argv) != 3:
-        raise SystemExit('usage: bench_pulse.py /namespace forward|turn|keyboard')
+        raise SystemExit('usage: bench_pulse.py /namespace forward|turn|keyboard|held')
     raise SystemExit(run(sys.argv[1], sys.argv[2]))

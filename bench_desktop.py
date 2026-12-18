@@ -1,4 +1,4 @@
-"""Explicit, separate bench-pulse dialog. Joystick input never reaches this transport."""
+"""Explicit, separate restrained bench dialog with one-shot and bounded held modes."""
 import queue
 import threading
 import time
@@ -16,7 +16,7 @@ def command(namespace, direction):
     return _remote_python(namespace, source, (direction,))
 
 
-def worker(host, user, password, namespace, direction, events, go, cancel, intent):
+def worker(host, user, password, namespace, direction, events, go, cancel, intent, held):
     client = channel = None
     try:
         import paramiko
@@ -49,6 +49,14 @@ def worker(host, user, password, namespace, direction, events, go, cancel, inten
                 while b'\n' in buf:
                     line, buf = buf.split(b'\n', 1)
                     line = line.decode('utf-8', 'replace')
+                    if direction == 'held' and line.startswith('NEXT ') and sent:
+                        seq = line[5:]
+                        active = held.current()
+                        if not seq.isdigit() or len(seq)>6 or active is None:
+                            channel.sendall(b'STOP\n')
+                        else:
+                            channel.sendall(('HOLD '+seq+' '+KEY_DIRECTIONS[active]+'\n').encode('ascii'))
+                        continue
                     events.put(('log', line))
                     if line.startswith('READY:') and not ready:
                         ready = True
@@ -67,6 +75,9 @@ def worker(host, user, password, namespace, direction, events, go, cancel, inten
                     return
                 sent = True  # Never retry after an ambiguous send.
                 token = intent.get_nowait()
+                if direction == 'held' and held.current() != token[-1:]:
+                    events.put(('log', 'Input released before GO; no command sent.'))
+                    return
                 channel.sendall((token+'\n').encode('ascii'))
                 events.put(('log', token+' sent over SSH; waiting for robot result.'))
             time.sleep(.02)
@@ -80,6 +91,47 @@ def worker(host, user, password, namespace, direction, events, go, cancel, inten
         if client is not None:
             client.close()
         events.put(('done', None))
+
+
+def pad_key(x, y, center=100, radius=85, deadzone=25):
+    dx, dy = x-center, y-center
+    if dx*dx+dy*dy <= deadzone*deadzone or dx*dx+dy*dy > radius*radius:
+        return None
+    if abs(dx)>abs(dy):
+        return 'D' if dx>0 else 'A'
+    return 'S' if dy>0 else 'W'
+
+
+class HeldInput:
+    """Thread-safe latest input; freshness originates in the GUI event loop."""
+    def __init__(self):
+        self.lock=threading.Lock()
+        self.key=None
+        self.at=0.
+
+    def begin(self, key):
+        if key not in KEY_DIRECTIONS:
+            raise ValueError('invalid held direction')
+        with self.lock:
+            self.key=key
+            self.at=time.monotonic()
+
+    def refresh(self):
+        with self.lock:
+            if self.key is not None:
+                now=time.monotonic()
+                if now-self.at > .15:
+                    self.key=None  # UI stall must not resurrect the old hold.
+                else:
+                    self.at=now
+
+    def stop(self):
+        with self.lock:
+            self.key=None
+
+    def current(self):
+        with self.lock:
+            return self.key if self.key and time.monotonic()-self.at <= .15 else None
 
 
 class KeyboardGate:
@@ -124,20 +176,24 @@ class BenchDialog:
         self.window = tk.Toplevel(parent)
         self.window.title('KUKA — restrained bench only')
         self.window.transient(parent)
-        self.window.geometry('760x540')
+        self.window.geometry('760x760')
         self.host, self.user, self.namespace = host, user, namespace
         self.events = queue.Queue()
         self.go, self.cancel = threading.Event(), threading.Event()
         self.intent = queue.Queue(maxsize=1)
         self.keyboard = KeyboardGate()
+        self.held = HeldInput()
+        self.held_key = None
+        self.mouse_down = False
+        self.held_mouse = False
         self.session_mode = None
         self.busy = False
         self.ready_until = 0.
         self.prompt = tk.StringVar(value="Not prepared")
-        self.direction = tk.StringVar(value='keyboard')
+        self.direction = tk.StringVar(value='held')
         self.verified = tk.BooleanVar(value=False)
         ttk.Label(self.window, text=f'{user}@{host}   {namespace}').pack(pady=5)
-        ttk.Label(self.window, text='One nominal 100 ms pulse per preparation. No continuous drive. Physical E-stop required.').pack(pady=5)
+        ttk.Label(self.window, text='Held mode: one bounded 1 s stream per preparation. Physical E-stop required.').pack(pady=5)
         ttk.Checkbutton(self.window, variable=self.verified, text='Robot restrained; wheels clear; approved guards, manual operation and E-stop verified').pack(pady=5)
         self.selector = ttk.Combobox(self.window, textvariable=self.direction, values=list(MODES), state='readonly')
         self.selector.pack(pady=4)
@@ -146,8 +202,15 @@ class BenchDialog:
         self.fire = ttk.Button(self.window, text='Send ONE pulse', state='disabled', command=self.confirm)
         self.fire.pack(pady=4)
         ttk.Label(self.window, textvariable=self.prompt).pack(pady=3)
-        self.keypad = ttk.Label(self.window, text='Keyboard: hold SPACE, then press W / A / S / D once', takefocus=True, relief='groove', padding=10)
+        self.keypad = ttk.Label(self.window, text='Held: press WASD or hold/drag pad — no SPACE required', takefocus=True, relief='groove', padding=10)
         self.keypad.pack(pady=4)
+        self.pad = tk.Canvas(self.window,width=200,height=200,bg='#132330',highlightthickness=1,takefocus=True)
+        self.pad.pack(pady=4)
+        self.draw_pad()
+        self.pad.bind('<ButtonPress-1>', self.pad_press)
+        self.pad.bind('<B1-Motion>', self.pad_move)
+        self.pad.bind('<ButtonRelease-1>', self.pad_release)
+        self.pad.bind('<Leave>', self.pad_release)
         self.window.bind('<KeyPress>', self.keypress)
         self.window.bind('<KeyRelease>', self.keyrelease)
         self.window.bind('<FocusOut>', lambda e: self.window.after_idle(self.focus_check))
@@ -170,18 +233,86 @@ class BenchDialog:
         self.go.clear(); self.cancel.clear()
         self.intent = queue.Queue(maxsize=1)
         self.keyboard.invalidate()
+        self.held.stop(); self.held_key=None; self.mouse_down=False; self.held_mouse=False
+        self.draw_pad()
         self.session_mode = self.direction.get()
         self.log.insert('end', '\nPreparing — no motion sent.\n')
-        threading.Thread(target=worker, args=(self.host,self.user,password,self.namespace,self.session_mode,self.events,self.go,self.cancel,self.intent), daemon=True).start()
+        threading.Thread(target=worker, args=(self.host,self.user,password,self.namespace,self.session_mode,self.events,self.go,self.cancel,self.intent,self.held), daemon=True).start()
+
+    def draw_pad(self, key=None):
+        self.pad.delete('all')
+        self.pad.create_oval(15,15,185,185,outline='#557084',width=2)
+        self.pad.create_oval(75,75,125,125,outline='#557084')
+        self.pad.create_line(20,100,180,100,fill='#40566b')
+        self.pad.create_line(100,20,100,180,fill='#40566b')
+        positions={'W':(100,38),'S':(100,162),'A':(38,100),'D':(162,100)}
+        for k,(x,y) in positions.items():
+            self.pad.create_text(x,y,text=k,fill='#93e7ca' if k==key else '#ffffff',font=('Arial',14,'bold'))
+        x,y=positions.get(key,(100,100))
+        self.pad.create_oval(x-12,y-12,x+12,y+12,fill='#65d6b1',outline='')
+
+    def can_hold(self):
+        return (self.session_mode == 'held' and self.busy and self.verified.get()
+                and not self.cancel.is_set() and not self.go.is_set()
+                and time.monotonic() < self.ready_until)
+
+    def begin_hold(self,key,mouse=False):
+        if not self.can_hold() or key not in KEY_DIRECTIONS:
+            return
+        self.held.begin(key)
+        self.held_key=key
+        self.held_mouse=mouse
+        self.draw_pad(key)
+        self.confirm('GO '+key)
+
+    def end_hold(self):
+        self.held.stop(); self.held_key=None; self.held_mouse=False
+        self.draw_pad()
+
+    def pad_press(self,event):
+        if not self.can_hold():
+            return 'break'
+        self.pad.focus_set()
+        self.mouse_down=True
+        self.pad_move(event)
+        return 'break'
+
+    def pad_move(self,event):
+        if not self.mouse_down:
+            return 'break'
+        key=pad_key(event.x,event.y)
+        if self.held_mouse:
+            if key != self.held_key:
+                self.end_hold(); self.mouse_down=False
+        elif key:
+            self.begin_hold(key,mouse=True)
+        return 'break'
+
+    def pad_release(self,event=None):
+        self.mouse_down=False
+        if self.held_mouse:
+            self.end_hold()
+        return 'break'
 
     def keypress(self, event):
         key = event.keysym.lower()
-        if key == 'escape' and self.busy and not self.go.is_set():
+        if key == 'escape' and self.busy:
+            self.end_hold()
+            self.mouse_down=False
+            if self.go.is_set():
+                return 'break'
             self.cancel.set()
             self.keyboard.invalidate()
             self.ready_until = 0.
             return 'break'
+        fresh = key not in self.keyboard.pressed
         token = self.keyboard.press(key)
+        if self.session_mode == 'held' and key.upper() in KEY_DIRECTIONS and event.widget in (self.keypad,self.pad):
+            if fresh and self.can_hold():
+                self.begin_hold(key.upper())
+            elif fresh and self.held_key and key.upper()!=self.held_key:
+                self.end_hold()
+            return 'break'
         if token and self.session_mode == 'keyboard' and event.widget == self.keypad:
             self.confirm(token)
         if event.widget == self.keypad and (key == 'space' or key.upper() in KEY_DIRECTIONS):
@@ -189,22 +320,27 @@ class BenchDialog:
 
     def keyrelease(self, event):
         self.keyboard.release(event.keysym)
+        if self.session_mode=='held' and not self.held_mouse and event.keysym.upper()==self.held_key:
+            self.end_hold()
 
     def focus_check(self):
-        if self.busy and self.ready_until and not self.go.is_set() and self.session_mode == 'keyboard':
+        if self.busy and self.ready_until and self.session_mode in ('keyboard','held'):
             focus = self.window.focus_get()
-            if focus != self.keypad:
+            if focus not in (self.keypad,self.pad):
+                self.end_hold(); self.mouse_down=False
+                if self.go.is_set():
+                    return
                 self.keyboard.invalidate()
                 self.cancel.set()
                 self.ready_until = 0.
                 self.prompt.set('Keyboard focus lost — prepare again')
 
     def confirm(self, token='GO'):
-        if (self.session_mode == 'keyboard') != (token.startswith('GO ')):
+        if (self.session_mode in ('keyboard','held')) != (token.startswith('GO ')):
             return
         if self.busy and self.verified.get() and not self.go.is_set() and time.monotonic() < self.ready_until:
             self.fire.configure(state='disabled')
-            self.prompt.set("Confirmation sent — verify physical rest")
+            self.prompt.set('Held request sent — release to request stop' if self.session_mode=='held' else 'Confirmation sent — verify physical rest')
             self.intent.put_nowait(token)
             self.go.set()
 
@@ -216,7 +352,7 @@ class BenchDialog:
                 break
             if kind == 'ready' and self.busy and not self.cancel.is_set():
                 self.ready_until = value
-                if self.session_mode == 'keyboard':
+                if self.session_mode in ('keyboard','held'):
                     self.keypad.focus_set()
                     self.keyboard.prepare()
             elif kind == 'log':
@@ -224,6 +360,7 @@ class BenchDialog:
             elif kind == 'done':
                 self.busy = False
                 self.keyboard.invalidate()
+                self.end_hold(); self.mouse_down=False
                 self.ready_until = 0.
                 self.prompt.set('Session ended — read log; verify physical rest')
                 self.fire.configure(state='disabled')
@@ -233,16 +370,22 @@ class BenchDialog:
         if self.busy and self.ready_until and not self.go.is_set():
             remaining = self.ready_until-time.monotonic()
             if remaining > 0:
-                hint = 'SPACE + WASD once' if self.session_mode == 'keyboard' else 'confirm one pulse'
+                hint = 'hold WASD or pad (max 1 s)' if self.session_mode == 'held' else 'SPACE + WASD once' if self.session_mode == 'keyboard' else 'confirm one pulse'
                 self.prompt.set('READY — {} ({} s)'.format(hint, int(remaining)+1))
-                self.fire.configure(state='normal' if self.verified.get() and self.session_mode != 'keyboard' else 'disabled')
+                self.fire.configure(state='normal' if self.verified.get() and self.session_mode not in ('keyboard','held') else 'disabled')
             else:
                 self.prompt.set('Confirmation expired — prepare again after session ends')
                 self.fire.configure(state='disabled')
+        if self.session_mode=='held' and self.go.is_set() and self.held_key:
+            if self.verified.get() and self.window.focus_get() in (self.keypad,self.pad):
+                self.held.refresh()
+            else:
+                self.end_hold()
         self.window.after(30, self.poll)
 
     def close(self):
         if self.busy and self.go.is_set():
+            self.end_hold()
             messagebox.showwarning('Bench pulse', 'Wait for remote result. Use physical E-stop if needed.', parent=self.window)
             return
         self.cancel.set()
