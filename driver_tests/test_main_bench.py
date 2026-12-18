@@ -88,6 +88,57 @@ class MainBenchSessionTests(unittest.TestCase):
                 self.assertFalse(s.rearmable)
                 self.assertFalse(s.start(Mock(is_ready=Mock(return_value=True)),rearm=True))
 
+    def _switch_ready(self):
+        s=MainBenchSession(); s.busy=True; s.ready_until=time.monotonic()+10
+        s.begin('W',True)
+        self.assertTrue(s.request_switch('D',True))
+        self.assertIsNone(s.active_key)
+        self.assertFalse(s.service_switch(True,True,True))
+        for line in ('PULSE_ATTEMPTED forward; ZERO_SENT; operator released',
+                     'REST_REPORTED','Remote exit: 0'):
+            s.events.put(('log',line))
+        s.events.put(('done',None)); s.poll()
+        self.assertTrue(s.rearmable)
+        with patch('main_bench.threading.Thread'):
+            self.assertTrue(s.start(Mock(is_ready=Mock(return_value=True)),rearm=True))
+        self.assertTrue(s.intent.empty())
+        self.assertFalse(s.service_switch(True,True,True))
+        s.events.put(('ready',time.monotonic()+5)); s.poll()
+        return s
+
+    def test_switch_uses_still_held_new_key_only_after_rest_and_ready(self):
+        s=self._switch_ready()
+        self.assertFalse(s.service_switch(True,True,False)) # both old and new held
+        self.assertTrue(s.intent.empty())
+        self.assertTrue(s.service_switch(True,True,True))
+        self.assertEqual(s.intent.get_nowait(),'GO D')
+        self.assertEqual(s.active_key,'D')
+
+    def test_switch_release_focus_or_staleness_never_replays(self):
+        for allowed,held,stale in ((True,False,False),(False,True,False),(True,True,True)):
+            with self.subTest(allowed=allowed,held=held,stale=stale):
+                s=self._switch_ready()
+                if stale: s.pending.at-=1.
+                self.assertFalse(s.service_switch(allowed,held,True))
+                self.assertFalse(s.service_switch(True,True,True))
+                self.assertTrue(s.intent.empty()); self.assertIsNone(s.active_key)
+
+    def test_pending_switch_fault_cannot_rearm(self):
+        s=MainBenchSession(); s.busy=True; s.ready_until=time.monotonic()+10
+        s.begin('W',True); s.request_switch('A',True)
+        s.events.put(('log','PULSE_ATTEMPTED forward; ZERO_SENT; input released / lease expired'))
+        s.events.put(('log','REST_REPORTED'))
+        s.events.put(('log','Remote exit: 0'))
+        s.events.put(('done',None)); s.poll()
+        self.assertFalse(s.rearmable)
+        self.assertIsNone(s.pending_key())
+
+    def test_pending_switch_expires_even_if_fresh(self):
+        s=self._switch_ready()
+        s.pending_until=time.monotonic()-1
+        self.assertFalse(s.service_switch(True,True,True))
+        self.assertTrue(s.intent.empty())
+
     def test_start_reuses_continuous_transport_only(self):
         s=MainBenchSession()
         with patch('main_bench.threading.Thread') as thread:

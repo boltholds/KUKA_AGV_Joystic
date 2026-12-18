@@ -9,6 +9,8 @@ import time
 from bench_desktop import worker, HeldInput
 from bench_pulse import KEY_DIRECTIONS
 
+SWITCH_WAIT = 5.0
+
 
 class MainBenchSession:
     def __init__(self):
@@ -28,6 +30,9 @@ class MainBenchSession:
         self.rest_reported=False
         self.release_reported=False
         self.exit_code=None
+        self.pending=HeldInput()
+        self.pending_until=0.
+        self.rearming=False
 
     def start(self,reader, *, rearm=False):
         if self.busy or (rearm and not self.rearmable) or reader is None or not reader.is_ready():
@@ -37,7 +42,9 @@ class MainBenchSession:
         self.held.stop(); self.active_key=None
         self.events=queue.Queue(); self.intent=queue.Queue(maxsize=1)
         self.go=threading.Event(); self.cancel=threading.Event()
+        self.rearming=rearm
         if not rearm:
+            self.clear_pending()
             self.log.clear()
         else:
             self.log.append('--- Fresh preflight for next input ---')
@@ -57,6 +64,8 @@ class MainBenchSession:
     def begin(self,key,allowed):
         if not allowed or key not in KEY_DIRECTIONS or not self.ready():
             return False
+        self.clear_pending()
+        self.rearming=False
         self.held.begin(key)
         self.active_key=key
         self.intent.put_nowait('GO '+key)
@@ -65,6 +74,8 @@ class MainBenchSession:
         return True
 
     def stop(self,reason=None):
+        self.clear_pending()
+        self.rearming=False
         self.normal_release=False
         self.rearmable=False
         self.held.stop(); self.active_key=None
@@ -83,6 +94,49 @@ class MainBenchSession:
             self.status='Stopping — wait for READY, then press new direction'
         elif self.active_key:
             self.stop('Stale input — prepare again')
+
+    def clear_pending(self):
+        self.pending.stop()
+        self.pending_until=0.
+
+    def pending_key(self):
+        if time.monotonic() >= self.pending_until:
+            self.clear_pending()
+        key=self.pending.current()
+        if key is None:
+            self.clear_pending()
+        return key
+
+    def request_switch(self,key,allowed):
+        """A fresh deliberate key-down only; never queue after an abort."""
+        if not allowed or key not in KEY_DIRECTIONS or not self.busy or self.cancel.is_set():
+            return False
+        if self.active_key:
+            if key == self.active_key:
+                return False
+            self.release()
+        if not (self.normal_release or self.rearming):
+            return False
+        self.pending.begin(key)
+        self.pending_until=time.monotonic()+SWITCH_WAIT
+        self.status='Switch requested — keep '+key+' held while stopping'
+        return True
+
+    def service_switch(self,allowed,held,only_key):
+        """Renew pending operator intent only in the live UI loop."""
+        key=self.pending_key()
+        if not key:
+            return False
+        if not allowed or not held:
+            self.clear_pending()
+            return False
+        self.pending.refresh()
+        if self.pending_key()!=key:
+            return False
+        if self.rearming and self.ready() and only_key:
+            return self.begin(key,True)
+        self.status='Switch to '+key+' pending — keep key held'
+        return False
 
     def refresh(self,allowed):
         if self.active_key:
@@ -119,6 +173,9 @@ class MainBenchSession:
                 self.busy=False; self.ready_until=0.
                 self.rearmable=bool(self.normal_release and self.release_reported and self.rest_reported
                                     and self.exit_code=='0' and self.error is None)
+                if not self.rearmable:
+                    self.clear_pending()
+                    self.rearming=False
                 last=next((x for x in reversed(self.log) if 'Remote exit:' in x or 'error:' in x.lower() or 'refused' in x.lower() or 'no motion sent' in x.lower()),None)
                 self.status=(self.error+' — ' if self.error else (last+' — ' if last else ''))+'Session ended; verify rest'
                 done_event=True

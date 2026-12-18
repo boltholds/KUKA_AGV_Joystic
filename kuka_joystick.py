@@ -416,6 +416,8 @@ class App:
     def check_focus(self):
         focus=safe_focus_get(self.root)
         session=getattr(self,"real_session",None)
+        if session is not None and focus is not self.pad and session.pending_key():
+            session.clear_pending()
         if session is not None and session.busy and session.ready_until and focus is not self.pad:
             if not session.go.is_set() and not self.drag:
                 # Preparation is not motion. Allow the operator to click the pad
@@ -432,6 +434,7 @@ class App:
     def clear_input(self):
         self.keys.clear(); self.drag=False; self.xy=(0.,0.)
         self.real_mouse=False
+        self.real_session.clear_pending()
         if self.real_session.busy:
             self.real_session.stop()
         self.motor.stop("input released")
@@ -445,6 +448,8 @@ class App:
     def press(self,e):
         if self.real_mode() and not (self.real_session.ready() and self.real_verified.get()):
             return
+        if self.real_mode():
+            self.real_session.clear_pending()
         self.pad.focus_set(); self.drag=True; self.real_mouse=self.real_mode(); self.move(e)
         if self.real_mouse and self.real_session.ready():
             # On Windows the focus change may settle after this mouse callback.
@@ -474,10 +479,18 @@ class App:
             fresh=key not in self.real_pressed
             self.real_pressed.add(key)
             if key in ("w","a","s","d") and e.widget is self.pad:
-                if fresh and self.real_session.ready() and not self.drag and safe_focus_get(self.root) is self.pad:
-                    self.real_session.begin(key.upper(),self.real_verified.get() and physical_hold(key.upper(),False))
-                elif fresh and self.real_session.active_key and key.upper()!=self.real_session.active_key:
-                    self.release_real_input()
+                if fresh:
+                    allowed=(self.real_verified.get() and not self.drag
+                             and safe_focus_get(self.root) is self.pad
+                             and physical_hold(key.upper(),False))
+                    if self.real_session.ready() and allowed and not self.real_session.pending_key():
+                        # Require a single direction for a new direct command.
+                        if all(physical_hold_state(k,False) is False for k in "WASD" if k!=key.upper()):
+                            self.real_session.begin(key.upper(),True)
+                        elif self.real_session.rearming:
+                            self.real_session.request_switch(key.upper(),allowed)
+                    elif self.real_session.request_switch(key.upper(),allowed):
+                        self.real_mouse=False
                 return "break"
             return
         if isinstance(e.widget,(tk.Entry,ttk.Entry,ttk.Combobox,tk.Text)): return
@@ -486,6 +499,8 @@ class App:
     def keyup(self,e):
         self.real_pressed.discard(e.keysym.lower())
         if self.real_mode():
+            if e.keysym.upper()==self.real_session.pending_key():
+                self.real_session.clear_pending()
             if not self.real_mouse and e.keysym.upper()==self.real_session.active_key:
                 self.release_real_input()
             return
@@ -666,16 +681,19 @@ class App:
                 set_changed(self.ros_status,"ROS 2 connected — shared SSH; see sample age")
         ready,done=self.real_session.poll()
         if ready and self.real_mode():
+            if safe_focus_get(self.root) is not self.pad:
+                self.real_session.clear_pending()
             self.pad.focus_set()
         if done:
             self.drag=False; self.real_mouse=False
-            # Reopen only an idle, freshly checked channel. No direction is
-            # queued or replayed; a new physical key-down / mouse-down is required.
+            # Reopen an idle, freshly checked channel. A pending switch can
+            # proceed only if the new key is still physically and freshly held.
             reader=self.connected_reader()
             rearming=(self.real_session.rearmable and self.real_mode()
                       and self.real_verified.get() and safe_focus_get(self.root) is self.pad
                       and reader is not None and self.real_session.start(reader,rearm=True))
             if not rearming:
+                self.real_session.clear_pending()
                 self.real_verified.set(False)
                 self.control_select.configure(state="readonly")
                 self.real_prepare.configure(state="normal")
@@ -690,6 +708,12 @@ class App:
                     self.release_real_input()
                 else:
                     self.real_session.refresh(allowed and physical is True)
+            pending=self.real_session.pending_key()
+            if pending:
+                physical=physical_hold_state(pending,False)
+                single=all(physical_hold_state(k,False) is False for k in "WASD" if k!=pending)
+                self.real_session.service_switch(allowed and self.connected_reader() is not None,
+                                                 physical is True,single)
             set_changed(self.real_status,self.real_session.status)
         elif done:
             set_changed(self.real_status,self.real_session.status)
