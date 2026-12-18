@@ -2,8 +2,8 @@ import threading
 import tkinter as tk
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
-from focus_guard import safe_focus_get
+from unittest.mock import Mock, patch
+from focus_guard import safe_focus_get, physical_hold
 from kuka_joystick import App
 from bench_desktop import BenchDialog
 
@@ -43,3 +43,21 @@ class FocusGuardTests(unittest.TestCase):
         BenchDialog.focus_check(dialog)
         dialog.end_hold.assert_called_once()
         self.assertFalse(dialog.cancel.is_set()) # keep remote zero/result path open
+
+    def test_physical_windows_hold_checks_high_bit(self):
+        user=Mock()
+        user.GetSystemMetrics.return_value=0
+        with patch('focus_guard.continuous_supported',return_value=True), patch('ctypes.windll',SimpleNamespace(user32=user),create=True):
+            user.GetAsyncKeyState.return_value=0x8000
+            self.assertTrue(physical_hold('W'))
+            user.GetAsyncKeyState.assert_called_with(ord('W'))
+            self.assertTrue(physical_hold('A',True))
+            user.GetAsyncKeyState.assert_called_with(0x01)
+            user.GetAsyncKeyState.return_value=1
+            self.assertFalse(physical_hold('W'))
+            user.GetAsyncKeyState.side_effect=OSError()
+            self.assertFalse(physical_hold('W'))
+
+    def test_unsupported_platform_disallows_continuous_hold(self):
+        with patch('focus_guard.continuous_supported',return_value=False):
+            self.assertFalse(physical_hold('W'))

@@ -10,7 +10,7 @@ from kuka_driver.joystick import JoystickSimulation
 from bench_desktop import BenchDialog, pad_key
 from main_bench import MainBenchSession
 from robot_shadow import MotionShadow
-from focus_guard import safe_focus_get
+from focus_guard import safe_focus_get, physical_hold, continuous_supported
 from ros_telemetry import SSHReader, DEFAULT_NS, TOPICS as ROS_TOPICS, summary as ros_summary
 from datetime import datetime, timezone
 
@@ -373,7 +373,7 @@ class App:
         if self.real_mode():
             self.real_panel.pack(before=self.pad,pady=4)
             self.sim_settings.pack_forget()
-            self.input_hint.config(text="REAL: click/drag pad or hold WASD; max 1 s")
+            self.input_hint.config(text="REAL: hold WASD or drag pad; release to stop")
             self.real_status.set("Not prepared — no hardware commands")
             self.view_mode.set("Robot shadow")
         else:
@@ -389,6 +389,9 @@ class App:
 
     def prepare_real(self):
         if not self.real_mode() or not self.real_verified.get() or self.real_session.busy:
+            return
+        if not continuous_supported():
+            self.real_status.set("Continuous Real bench requires Windows physical input polling")
             return
         if self.bench_dialog and self.bench_dialog.window.winfo_exists():
             self.real_status.set("Close the separate Bench pulse window first")
@@ -444,7 +447,7 @@ class App:
             if self.real_session.active_key and key!=self.real_session.active_key:
                 self.clear_input()
             elif key and self.real_session.ready() and safe_focus_get(self.root) is self.pad:
-                self.real_session.begin(key,self.real_verified.get())
+                self.real_session.begin(key,self.real_verified.get() and physical_hold(key,True))
             return
         self.xy=axes((e.x-135)/95,(125-e.y)/95)
     def release(self,e=None):
@@ -459,7 +462,7 @@ class App:
             self.real_pressed.add(key)
             if key in ("w","a","s","d") and e.widget is self.pad:
                 if fresh and self.real_session.ready() and not self.drag and safe_focus_get(self.root) is self.pad:
-                    self.real_session.begin(key.upper(),self.real_verified.get())
+                    self.real_session.begin(key.upper(),self.real_verified.get() and physical_hold(key.upper(),False))
                 elif fresh and self.real_session.active_key and key.upper()!=self.real_session.active_key:
                     self.clear_input()
                 return "break"
@@ -657,7 +660,9 @@ class App:
             self.real_prepare.configure(state="normal")
         self.check_focus()
         if self.real_session.busy:
-            self.real_session.refresh(self.real_mode() and self.real_verified.get() and safe_focus_get(self.root) is self.pad)
+            self.real_session.refresh(self.real_mode() and self.real_verified.get()
+                                      and safe_focus_get(self.root) is self.pad
+                                      and physical_hold(self.real_session.active_key, self.real_mouse))
             set_changed(self.real_status,self.real_session.status)
         elif done:
             set_changed(self.real_status,self.real_session.status)
@@ -672,7 +677,7 @@ class App:
         command=history[-1]
         v,w=command.v,command.w
         self.pose=self.driver_sim.advance(command,dt)
-        self.motor_state.config(text="REAL BENCH · bounded session" if self.real_mode() else f"SIM: {command.state}")
+        self.motor_state.config(text="REAL BENCH · hold to move" if self.real_mode() else f"SIM: {command.state}")
         if math.hypot(self.pose[0]-self.path[-1][0],self.pose[1]-self.path[-1][1])>.015:
             self.path.append(self.pose[:2]); self.path=self.path[-1500:]
         pad_key_now=(round(x,3),round(y,3),self.real_mode())

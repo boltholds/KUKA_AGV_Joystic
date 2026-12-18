@@ -10,3 +10,25 @@ def safe_focus_get(widget):
         # an entry in Tkinter's children registry (notably on Windows).
         # Unknown focus must never preserve motion input.
         return None
+
+
+def continuous_supported():
+    import sys
+    return sys.platform == "win32"
+
+
+def physical_hold(key, mouse=False):
+    """Check actual button state on Windows as well as the separate Tk focus guard.
+
+    Other platforms are not enabled for continuous hardware motion until their
+    physical-input adapter is implemented. Failed checks never renew input.
+    """
+    if key not in ('W', 'A', 'S', 'D') or not continuous_supported():
+        return False
+    try:
+        import ctypes
+        # GetAsyncKeyState high bit is the current state, not the toggle bit.
+        vk = (0x02 if ctypes.windll.user32.GetSystemMetrics(23) else 0x01) if mouse else ord(key)
+        return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)
+    except (AttributeError, OSError):
+        return False

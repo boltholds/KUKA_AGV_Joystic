@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 from ros_telemetry import _remote_python
 from focus_guard import safe_focus_get
-from bench_pulse import MODES, KEY_DIRECTIONS, CONFIRM_SECONDS
+from bench_pulse import MODES, STREAM_MODES, KEY_DIRECTIONS, CONFIRM_SECONDS
 
 
 def command(namespace, direction):
@@ -31,8 +31,9 @@ def worker(reader, direction, events, go, cancel, intent, held):
         ready = sent = False
         ready_until = 0.
         while time.monotonic() < deadline:
-            if cancel.is_set() and not sent:
-                return
+            if cancel.is_set():
+                held.stop()
+                if not sent: return
             if not reader.is_ready():
                 held.stop()
                 if not sent: return
@@ -44,13 +45,17 @@ def worker(reader, direction, events, go, cancel, intent, held):
                 while b'\n' in buf:
                     line, buf = buf.split(b'\n', 1)
                     line = line.decode('utf-8', 'replace')
-                    if direction == 'held' and line.startswith('NEXT ') and sent:
+                    if direction in STREAM_MODES and line.startswith('NEXT ') and sent:
                         seq = line[5:]
                         active = held.current()
-                        if not seq.isdigit() or len(seq)>6 or active is None:
+                        if not seq.isdigit() or len(seq)>12 or active is None:
                             channel.sendall(b'STOP\n')
                         else:
                             channel.sendall(('HOLD '+seq+' '+KEY_DIRECTIONS[active]+'\n').encode('ascii'))
+                            if direction == 'continuous':
+                                # Only an active hold response extends the desktop deadline.
+                                # Robot-side lease remains much shorter and independent.
+                                deadline = time.monotonic()+10
                         continue
                     events.put(('log', line))
                     if line.startswith('READY:') and not ready:
@@ -70,10 +75,12 @@ def worker(reader, direction, events, go, cancel, intent, held):
                     return
                 sent = True  # Never retry after an ambiguous send.
                 token = intent.get_nowait()
-                if direction == 'held' and held.current() != token[-1:]:
+                if direction in STREAM_MODES and held.current() != token[-1:]:
                     events.put(('log', 'Input released before GO; no command sent.'))
                     return
                 channel.sendall((token+'\n').encode('ascii'))
+                if direction == 'continuous':
+                    deadline = time.monotonic()+10
                 events.put(('log', token+' sent over SSH; waiting for robot result.'))
             time.sleep(.02)
         if not cancel.is_set():
@@ -189,7 +196,7 @@ class BenchDialog:
         ttk.Label(self.window, text=f'{user}@{host}   {namespace}').pack(pady=5)
         ttk.Label(self.window, text='Held mode: one bounded 1 s stream per preparation. Physical E-stop required.').pack(pady=5)
         ttk.Checkbutton(self.window, variable=self.verified, text='Robot restrained; wheels clear; approved guards, manual operation and E-stop verified').pack(pady=5)
-        self.selector = ttk.Combobox(self.window, textvariable=self.direction, values=list(MODES), state='readonly')
+        self.selector = ttk.Combobox(self.window, textvariable=self.direction, values=[mode for mode in MODES if mode != "continuous"], state='readonly')
         self.selector.pack(pady=4)
         self.prepare = ttk.Button(self.window, text='Prepare / check robot', command=self.start)
         self.prepare.pack(pady=4)

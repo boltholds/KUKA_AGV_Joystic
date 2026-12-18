@@ -42,13 +42,13 @@ class MainBenchSessionTests(unittest.TestCase):
         self.assertIsNone(s.held.current()); self.assertIsNone(s.active_key)
         self.assertFalse(s.begin('A',True))
 
-    def test_start_reuses_held_transport_only(self):
+    def test_start_reuses_continuous_transport_only(self):
         s=MainBenchSession()
         with patch('main_bench.threading.Thread') as thread:
             reader=Mock(is_ready=Mock(return_value=True))
             self.assertTrue(s.start(reader))
             args=thread.call_args.kwargs['args']
-            self.assertEqual(args[:2],(reader,'held'))
+            self.assertEqual(args[:2],(reader,'continuous'))
             thread.return_value.start.assert_called_once()
             self.assertFalse(s.start(reader))
 
@@ -64,7 +64,8 @@ class MainPadRouteTests(unittest.TestCase):
         pad=object()
         app=SimpleNamespace(real_mode=lambda:True,drag=True,real_session=session,real_verified=Mock(),pad=pad,root=Mock(focus_get=Mock(return_value=pad)))
         app.real_verified.get.return_value=True
-        App.move(app,SimpleNamespace(x=135,y=40))
+        with patch("kuka_joystick.physical_hold",return_value=True):
+            App.move(app,SimpleNamespace(x=135,y=40))
         session.begin.assert_called_once_with('W',True)
 
     def test_neutral_or_direction_change_drops_input(self):
@@ -84,11 +85,12 @@ class MainPadRouteTests(unittest.TestCase):
         session=Mock(busy=False); session.start.return_value=True
         app=SimpleNamespace(real_mode=lambda:True,real_verified=Mock(get=Mock(return_value=True)),real_session=session,
             bench_dialog=None,connected_reader=lambda:reader,clear_input=Mock(),view_mode=Mock(),control_select=Mock(),real_prepare=Mock(),real_status=Mock())
-        with patch('kuka_joystick.simpledialog.askstring') as ask:
+        with patch('kuka_joystick.simpledialog.askstring') as ask, patch('kuka_joystick.continuous_supported',return_value=True):
             App.prepare_real(app)
             ask.assert_not_called(); session.start.assert_called_once_with(reader)
     def test_prepare_refused_without_shared_connection(self):
         session=Mock(busy=False)
         app=SimpleNamespace(real_mode=lambda:True,real_verified=Mock(get=Mock(return_value=True)),real_session=session,bench_dialog=None,connected_reader=lambda:None,real_status=Mock())
-        App.prepare_real(app)
+        with patch("kuka_joystick.continuous_supported",return_value=True):
+            App.prepare_real(app)
         session.start.assert_not_called()

@@ -1,4 +1,5 @@
-"""One-shot commissioning aid for a physically restrained KUKA. Not safety-rated."""
+"""Commissioning aid for a physically restrained KUKA. Not safety-rated."""
+from collections import deque
 import math
 import os
 import re
@@ -11,13 +12,14 @@ CONFIRM_SECONDS = 20
 DIRECTIONS = {'forward': (.03, 0.), 'turn': (0., .03),
               'reverse': (-.03, 0.), 'right': (0., -.03)}
 KEY_DIRECTIONS = {'W': 'forward', 'S': 'reverse', 'A': 'turn', 'D': 'right'}
-MODES = ('forward', 'turn', 'keyboard', 'held')
+STREAM_MODES = ('held', 'continuous')
+MODES = ('forward', 'turn', 'keyboard') + STREAM_MODES
 HOLD_LIMIT = 1.0
 HOLD_LEASE = .12
 HOLD_PERIOD = .05
 
 def confirmed_direction(mode, token):
-    if mode in ('keyboard', 'held') and token.startswith('GO ') and token[3:] in KEY_DIRECTIONS:
+    if mode in ('keyboard',) + STREAM_MODES and token.startswith('GO ') and token[3:] in KEY_DIRECTIONS:
         return KEY_DIRECTIONS[token[3:]]
     if mode in ('forward', 'turn') and token == 'GO':
         return mode
@@ -91,12 +93,12 @@ def await_hold(seq, direction, end, spin, check, ok):
     return False
 
 
-def held_loop(direction, publish, spin, check, ok, renew=await_hold):
-    """Bound the bench stream even if the desktop continues renewing it.
+def held_loop(direction, publish, spin, check, ok, renew=await_hold, *, duration=HOLD_LIMIT):
+    """Stream while each fresh input lease and preflight check remain valid.
 
     This is a software lease, not an MCU or safety-rated watchdog.
     """
-    deadline = time.monotonic()+HOLD_LIMIT
+    deadline = math.inf if duration is None else time.monotonic()+duration
     seq = 0
     while ok() and time.monotonic() < deadline and not check(idle=False):
         publish(direction)
@@ -126,7 +128,7 @@ def run(namespace, direction):
     pub = node.create_publisher(RemoteControl, namespace + '/cmd_vel', 10)
     samples = {'status': (None, -math.inf), 'battery': (None, -math.inf)}
     feedback = None
-    buffered = []
+    buffered = deque(maxlen=256)
     sent = False
     outcome = 'interrupted'
     try:
@@ -135,8 +137,7 @@ def run(namespace, direction):
             samples['status'] = (msg, time.monotonic())
             current = (msg.left_cmd_speed, msg.right_cmd_speed, msg.left_speed, msg.right_speed, msg.error_code)
             if current != feedback:
-                if len(buffered) < 256:
-                    buffered.append(current)
+                buffered.append(current)
                 feedback = current
         def battery_cb(msg):
             samples['battery'] = (msg, time.monotonic())
@@ -155,7 +156,7 @@ def run(namespace, direction):
         if reason or not rclpy.ok():
             raise RuntimeError('Preflight refused: '+str(reason))
         deadline = time.monotonic()+CONFIRM_SECONDS
-        print('READY: confirm local stand, guards, E-stop, then type {} within {} seconds'.format('GO W/A/S/D (one)' if direction in ('keyboard','held') else 'GO', CONFIRM_SECONDS), flush=True)
+        print('READY: confirm local stand, guards, E-stop, then type {} within {} seconds'.format('GO W/A/S/D (one)' if direction in ('keyboard',) + STREAM_MODES else 'GO', CONFIRM_SECONDS), flush=True)
         confirmed = False
         while time.monotonic() < deadline and rclpy.ok():
             spin()
@@ -178,8 +179,11 @@ def run(namespace, direction):
         if reason or not rclpy.ok():
             raise RuntimeError('Final preflight refused: '+str(reason)+'; no motion sent')
         sent = True
-        if direction == 'held':
-            outcome = held_loop(selected_direction, lambda d: pub.publish(message(RemoteControl,d)), spin, check, rclpy.ok)
+        if direction in STREAM_MODES:
+            if direction == 'continuous':
+                outcome = held_loop(selected_direction, lambda d: pub.publish(message(RemoteControl,d)), spin, check, rclpy.ok, duration=None)
+            else:
+                outcome = held_loop(selected_direction, lambda d: pub.publish(message(RemoteControl,d)), spin, check, rclpy.ok)
         else:
             outcome = 'single pulse'
             deadline = time.monotonic()+PULSE_SECONDS
@@ -222,5 +226,5 @@ def run(namespace, direction):
 
 if __name__ == '__main__':
     if len(sys.argv) != 3:
-        raise SystemExit('usage: bench_pulse.py /namespace forward|turn|keyboard|held')
+        raise SystemExit('usage: bench_pulse.py /namespace forward|turn|keyboard|held|continuous')
     raise SystemExit(run(sys.argv[1], sys.argv[2]))

@@ -1,4 +1,4 @@
-"""Main-pad adapter for the existing bounded held bench transport.
+"""Main-pad adapter for the lease-renewed continuous bench transport.
 
 No command leaves simulation mode; only an explicitly prepared session can dispatch.
 """
@@ -33,7 +33,7 @@ class MainBenchSession:
         self.go=threading.Event(); self.cancel=threading.Event()
         self.log.clear()
         self.status='Preparing — no motion sent'
-        threading.Thread(target=worker,args=(reader,'held',self.events,self.go,self.cancel,self.intent,self.held),daemon=True).start()
+        threading.Thread(target=worker,args=(reader,'continuous',self.events,self.go,self.cancel,self.intent,self.held),daemon=True).start()
         return True
 
     def ready(self):
