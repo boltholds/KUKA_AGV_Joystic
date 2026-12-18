@@ -207,7 +207,7 @@ class App:
         self.control_select=ttk.Combobox(left,textvariable=self.control_mode,values=("Simulation","Real bench","Real tray"),state="readonly",width=18)
         self.control_select.pack(pady=3)
         self.control_select.bind("<<ComboboxSelected>>",self.control_changed)
-        self.input_hint=self.label(left,"SIM: SPACE + WASD or mouse drag",self.panel,10)
+        self.input_hint=self.label(left,"SIM: SPACE + WASD / drag; ↑↓ lift",self.panel,10)
         self.input_hint.pack()
         self.real_panel=tk.Frame(left,bg=self.panel)
         self.real_check=ttk.Checkbutton(self.real_panel,variable=self.real_verified,text="Restrained stand / guards / E-stop verified",command=self.real_check_changed)
@@ -389,7 +389,7 @@ class App:
         else:
             self.real_panel.pack_forget()
             self.sim_settings.pack(fill="x")
-            self.input_hint.config(text="SIM: SPACE + WASD or mouse drag")
+            self.input_hint.config(text="SIM: SPACE + WASD / drag; ↑↓ lift")
         for widget in self.sim_scales:
             widget.configure(state="disabled" if self.real_mode() else "normal")
 
@@ -492,7 +492,7 @@ class App:
                              and all(physical_hold_state(k,False) is False for k in "WASDQE" if k!=key.upper()))
                     self.real_session.begin(key.upper(),allowed)
                 elif key in ("up","down"):
-                    set_changed(self.real_status,"Lift unavailable — service parameters not verified")
+                    set_changed(self.real_status,"Lift locked — feedback / stop unverified; use Simulation for arrows")
                 return "break"
             if key in ("w","a","s","d") and e.widget is self.pad:
                 if fresh:
@@ -602,8 +602,9 @@ class App:
             f"Limits: {self.motor.max_v:.2f} m/s, {self.motor.max_w:.2f} rad/s",
             f"Ramp: {self.motor.acceleration:.2f} m/s², {self.motor.angular_acceleration:.2f} rad/s²",
             f"Input watchdog: {self.motor.timeout*1000:.0f} ms (simulation only)",
+            f"Local lift model: {self.driver_sim.lift_fraction*100:.0f}% (synthetic travel; ↑/↓)",
             "",
-            "REAL KUKA — ROS 2 reported wheel telemetry, read only",
+            "REAL KUKA — ROS 2 reported actuator telemetry, read only",
         ]
         record=self.ros_messages.get("status")
         if record:
@@ -611,7 +612,7 @@ class App:
             age=max(0,now-received)
             lines.append(f"Sample age: {age:.1f}s" + (" — STALE" if age>5 else ""))
             for key in ("left_cmd_speed","right_cmd_speed","left_speed","right_speed",
-                        "left_current","right_current","fused_v","fused_w","motor_enabled","pod_angle","pod_height","lift_speed","rotatelimit_on"):
+                        "left_current","right_current","fused_v","fused_w","motor_enabled","pod_angle","pod_height","lift_speed","lift_cmd_speed","lift_current","pod_current","motion_state","uplimit_on","downlimit_on","rotatelimit_on"):
                 lines.append(f"  {key}: {display(data.get(key))}")
         else:
             lines.append("Waiting for ROS 2 status")
@@ -740,11 +741,12 @@ class App:
             x,y=self.input_axes()
             deadman=self.drag or "space" in self.keys
             self.motor.submit(y*self.max_v.get(),-x*self.max_w.get(),deadman)
+            self.driver_sim.advance_lift("up" in self.keys, "down" in self.keys, dt)
         history=self.motor.snapshot()
         command=history[-1]
         v,w=command.v,command.w
         self.pose=self.driver_sim.advance(command,dt)
-        self.motor_state.config(text=("REAL TRAY · one jog" if self.tray_mode() else "REAL BENCH · hold to move") if self.real_mode() else f"SIM: {command.state}")
+        self.motor_state.config(text=("REAL TRAY · one jog" if self.tray_mode() else "REAL BENCH · hold to move") if self.real_mode() else f"SIM: {command.state} · lift {self.driver_sim.lift_fraction*100:.0f}%")
         if math.hypot(self.pose[0]-self.path[-1][0],self.pose[1]-self.path[-1][1])>.015:
             self.path.append(self.pose[:2]); self.path=self.path[-1500:]
         pad_key_now=(round(x,3),round(y,3),self.real_mode())

@@ -16,6 +16,7 @@ class JoystickSimulation:
 
     def reset(self):
         self._time = 0.0
+        self.lift_fraction = 0.0  # synthetic 0..1, not physical travel
         self.chassis = SimulatedChassis()
         self.driver = KukaDriver(self.chassis, clock=lambda: self._time)
         # Match existing desktop simulation scale; not hardware values.
@@ -30,6 +31,14 @@ class JoystickSimulation:
 
     def stop(self):
         self.driver.stop("desktop input released")
+
+    def advance_lift(self, up, down, dt):
+        """Local model only; never accesses ROS, a transport or the real robot."""
+        if not isfinite(dt) or not 0 <= dt <= .1:
+            return self.lift_fraction
+        direction = int(bool(up))-int(bool(down))
+        self.lift_fraction = min(1., max(0., self.lift_fraction + direction*.25*dt))
+        return self.lift_fraction
 
     def advance(self, frame, dt):
         """Integrate the already-ramped LOCAL motor frame for one GUI interval."""

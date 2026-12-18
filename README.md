@@ -173,3 +173,10 @@ one second, with no departure from the initial reported height greater than
 This supplementary diagnostic restriction is not an OEM safety threshold.
 The lift speed and command limits are unchanged: investigate any refusal using
 a read-only status capture before changing thresholds.
+
+In Simulation, holding Up/Down moves a synthetic local lift model between
+0 and 100% (not physical travel or a KUKA speed specification). Opposing
+inputs cancel. No lift request is sent over SSH or ROS 2. In Real tray,
+lift arrows remain locked until feedback and task stopping are verified.
+The Motor lab additionally displays reported lift command, current, and
+limit feedback; these are diagnostics, not safety-rated indications.

@@ -32,3 +32,22 @@ class JoystickTests(unittest.TestCase):
         for _ in range(300):
             lab.advance(frame, .05)
         self.assertLessEqual(len(lab.chassis.history), 200)
+
+    def test_simulated_lift_hold_release_reset(self):
+        lab = JoystickSimulation()
+        for _ in range(10):
+            lab.advance_lift(True,False,.1)
+        self.assertAlmostEqual(lab.lift_fraction,.25)
+        self.assertAlmostEqual(lab.advance_lift(False,False,.1),.25)
+        self.assertAlmostEqual(lab.advance_lift(True,True,.1),.25)
+        self.assertAlmostEqual(lab.advance_lift(False,True,.1),.225)
+        self.assertAlmostEqual(lab.advance_lift(True,False,2),.225)
+        for _ in range(100):
+            lab.advance_lift(True,False,.1)
+        self.assertEqual(lab.lift_fraction,1.)
+        for _ in range(100):
+            lab.advance_lift(False,True,.1)
+        self.assertEqual(lab.lift_fraction,0.)
+        lab.advance_lift(True,False,.1)
+        lab.reset()
+        self.assertEqual(lab.lift_fraction,0.)
