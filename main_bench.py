@@ -23,8 +23,8 @@ class MainBenchSession:
         self.status='Not prepared'
         self.active_key=None
 
-    def start(self,host,user,password,namespace):
-        if self.busy or not all((host,user,namespace)):
+    def start(self,reader):
+        if self.busy or reader is None or not reader.is_ready():
             return False
         self.busy=True
         self.ready_until=0.
@@ -33,7 +33,7 @@ class MainBenchSession:
         self.go=threading.Event(); self.cancel=threading.Event()
         self.log.clear()
         self.status='Preparing — no motion sent'
-        threading.Thread(target=worker,args=(host,user,password,namespace,'held',self.events,self.go,self.cancel,self.intent,self.held),daemon=True).start()
+        threading.Thread(target=worker,args=(reader,'held',self.events,self.go,self.cancel,self.intent,self.held),daemon=True).start()
         return True
 
     def ready(self):
@@ -49,15 +49,15 @@ class MainBenchSession:
         self.status='Held command submitted — release to request zero'
         return True
 
-    def stop(self):
+    def stop(self,reason=None):
         self.held.stop(); self.active_key=None
         if self.busy:
             if not self.go.is_set():
                 self.cancel.set()
                 self.ready_until=0.
-                self.status='Preparation cancelled'
+                self.status=reason or 'Preparation cancelled'
             else:
-                self.status='Stop requested — wait for robot feedback'
+                self.status=reason or 'Stop requested — wait for robot feedback'
 
     def refresh(self,allowed):
         if self.active_key:
@@ -81,7 +81,8 @@ class MainBenchSession:
             elif kind=='done':
                 self.held.stop(); self.active_key=None
                 self.busy=False; self.ready_until=0.
-                self.status='Session ended — verify physical rest; prepare again'
+                last=next((x for x in reversed(self.log) if 'Remote exit:' in x or 'error:' in x.lower() or 'refused' in x.lower() or 'no motion sent' in x.lower()),None)
+                self.status=(last+' — ' if last else '')+'Session ended; verify rest'
                 done_event=True
         if self.ready():
             self.status='READY — hold WASD or drag pad ({} s)'.format(int(self.ready_until-time.monotonic())+1)

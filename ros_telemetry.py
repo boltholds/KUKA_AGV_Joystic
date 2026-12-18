@@ -78,6 +78,8 @@ class SSHReader:
         self.password = password
         self.offer = offer
         self.stop = threading.Event()
+        self._transport = None
+        self._ready = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
 
     def start(self):
@@ -85,6 +87,23 @@ class SSHReader:
 
     def close(self):
         self.stop.set()
+        self._ready.clear()
+
+    def is_ready(self):
+        transport = self._transport
+        return bool(not self.stop.is_set() and self._ready.is_set() and transport is not None
+                    and transport.is_active() and transport.is_authenticated())
+
+    def open_control_channel(self):
+        # Called from a worker thread, never the Tk event loop.
+        transport = self._transport
+        if not self.is_ready() or transport is None:
+            raise RuntimeError("ROS 2 SSH connection is not ready")
+        channel = transport.open_session(timeout=7)
+        if not self.is_ready() or self._transport is not transport:
+            channel.close()
+            raise RuntimeError("ROS 2 SSH connection changed during channel setup")
+        return channel
 
     def run(self):
         client = None
@@ -106,6 +125,7 @@ class SSHReader:
             if self.stop.is_set():
                 return
             transport = client.get_transport()
+            self._transport = transport
             transport.set_keepalive(5)
             channel = transport.open_session(timeout=7)
             channel.settimeout(4)
@@ -135,6 +155,7 @@ class SSHReader:
                             ready = True
                             self.offer("status", "ROS 2 reader connected — waiting for samples")
                         elif ready:
+                            if obj["topic"] == "status": self._ready.set()
                             self.offer("sample", (obj["topic"], obj["data"], time.monotonic() - obj["sample_age"], obj.get("sample_time"),obj.get("sequence")))
                     if len(buffer) > MAX_LINE:
                         raise RuntimeError("Oversized ROS telemetry line")
@@ -147,6 +168,8 @@ class SSHReader:
             if not self.stop.is_set():
                 self.offer("ended", str(exc))
         finally:
+            self._ready.clear()
+            self._transport = None
             self.password = None
             if channel is not None:
                 channel.close()

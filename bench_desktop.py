@@ -4,7 +4,7 @@ import threading
 import time
 from pathlib import Path
 import tkinter as tk
-from tkinter import ttk, simpledialog, messagebox
+from tkinter import ttk, messagebox
 from ros_telemetry import _remote_python
 from focus_guard import safe_focus_get
 from bench_pulse import MODES, KEY_DIRECTIONS, CONFIRM_SECONDS
@@ -17,22 +17,13 @@ def command(namespace, direction):
     return _remote_python(namespace, source, (direction,))
 
 
-def worker(host, user, password, namespace, direction, events, go, cancel, intent, held):
-    client = channel = None
+def worker(reader, direction, events, go, cancel, intent, held):
+    channel = None
     try:
-        import paramiko
-        client = paramiko.SSHClient()
-        client.load_system_host_keys()
-        known = Path.home()/'.ssh'/'known_hosts'
-        if known.exists():
-            client.load_host_keys(str(known))
-        client.set_missing_host_key_policy(paramiko.RejectPolicy())
-        client.connect(host, username=user, password=password or None,
-                       timeout=7, banner_timeout=7, auth_timeout=10,
-                       look_for_keys=True, allow_agent=True)
         if cancel.is_set():
             return
-        channel = client.get_transport().open_session(timeout=7)
+        channel = reader.open_control_channel()
+        namespace = reader.namespace
         channel.settimeout(2)
         channel.exec_command(command(namespace, direction))
         deadline = time.monotonic()+50
@@ -42,6 +33,9 @@ def worker(host, user, password, namespace, direction, events, go, cancel, inten
         while time.monotonic() < deadline:
             if cancel.is_set() and not sent:
                 return
+            if not reader.is_ready():
+                held.stop()
+                if not sent: return
             if channel.recv_ready():
                 chunk = channel.recv(8192)
                 if not chunk:
@@ -89,8 +83,6 @@ def worker(host, user, password, namespace, direction, events, go, cancel, inten
     finally:
         if channel is not None:
             channel.close()
-        if client is not None:
-            client.close()
         events.put(('done', None))
 
 
@@ -173,12 +165,13 @@ class KeyboardGate:
 
 
 class BenchDialog:
-    def __init__(self, parent, host, user, namespace):
+    def __init__(self, parent, reader):
         self.window = tk.Toplevel(parent)
         self.window.title('KUKA — restrained bench only')
         self.window.transient(parent)
         self.window.geometry('760x760')
-        self.host, self.user, self.namespace = host, user, namespace
+        self.reader=reader
+        host,user,namespace=reader.host,reader.user,reader.namespace
         self.events = queue.Queue()
         self.go, self.cancel = threading.Event(), threading.Event()
         self.intent = queue.Queue(maxsize=1)
@@ -223,8 +216,8 @@ class BenchDialog:
     def start(self):
         if self.busy or not self.verified.get():
             return
-        password = simpledialog.askstring('Bench SSH', 'SSH password (blank for key/agent):', show='*', parent=self.window)
-        if password is None:
+        if not self.reader.is_ready():
+            self.prompt.set('Connect ROS 2 first; no additional SSH login')
             return
         self.busy = True
         self.ready_until = 0.
@@ -238,7 +231,7 @@ class BenchDialog:
         self.draw_pad()
         self.session_mode = self.direction.get()
         self.log.insert('end', '\nPreparing — no motion sent.\n')
-        threading.Thread(target=worker, args=(self.host,self.user,password,self.namespace,self.session_mode,self.events,self.go,self.cancel,self.intent,self.held), daemon=True).start()
+        threading.Thread(target=worker, args=(self.reader,self.session_mode,self.events,self.go,self.cancel,self.intent,self.held), daemon=True).start()
 
     def draw_pad(self, key=None):
         self.pad.delete('all')

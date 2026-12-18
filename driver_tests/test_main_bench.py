@@ -45,11 +45,12 @@ class MainBenchSessionTests(unittest.TestCase):
     def test_start_reuses_held_transport_only(self):
         s=MainBenchSession()
         with patch('main_bench.threading.Thread') as thread:
-            self.assertTrue(s.start('host','user','secret','/ns'))
+            reader=Mock(is_ready=Mock(return_value=True))
+            self.assertTrue(s.start(reader))
             args=thread.call_args.kwargs['args']
-            self.assertEqual(args[:5],('host','user','secret','/ns','held'))
+            self.assertEqual(args[:2],(reader,'held'))
             thread.return_value.start.assert_called_once()
-            self.assertFalse(s.start('host','user','secret','/ns'))
+            self.assertFalse(s.start(reader))
 
 class MainPadRouteTests(unittest.TestCase):
     def test_simulation_mouse_does_not_dispatch(self):
@@ -60,7 +61,8 @@ class MainPadRouteTests(unittest.TestCase):
 
     def test_real_pad_routes_to_prepared_session(self):
         session=Mock(active_key=None); session.ready.return_value=True
-        app=SimpleNamespace(real_mode=lambda:True,drag=True,real_session=session,real_verified=Mock())
+        pad=object()
+        app=SimpleNamespace(real_mode=lambda:True,drag=True,real_session=session,real_verified=Mock(),pad=pad,root=Mock(focus_get=Mock(return_value=pad)))
         app.real_verified.get.return_value=True
         App.move(app,SimpleNamespace(x=135,y=40))
         session.begin.assert_called_once_with('W',True)
@@ -76,3 +78,17 @@ class MainPadRouteTests(unittest.TestCase):
             real_session=Mock(active_key='W'),clear_input=Mock())
         App.keyup(app,SimpleNamespace(keysym='w'))
         app.clear_input.assert_called_once()
+
+    def test_prepare_uses_connected_reader_without_password(self):
+        reader=Mock()
+        session=Mock(busy=False); session.start.return_value=True
+        app=SimpleNamespace(real_mode=lambda:True,real_verified=Mock(get=Mock(return_value=True)),real_session=session,
+            bench_dialog=None,connected_reader=lambda:reader,clear_input=Mock(),view_mode=Mock(),control_select=Mock(),real_prepare=Mock(),real_status=Mock())
+        with patch('kuka_joystick.simpledialog.askstring') as ask:
+            App.prepare_real(app)
+            ask.assert_not_called(); session.start.assert_called_once_with(reader)
+    def test_prepare_refused_without_shared_connection(self):
+        session=Mock(busy=False)
+        app=SimpleNamespace(real_mode=lambda:True,real_verified=Mock(get=Mock(return_value=True)),real_session=session,bench_dialog=None,connected_reader=lambda:None,real_status=Mock())
+        App.prepare_real(app)
+        session.start.assert_not_called()
