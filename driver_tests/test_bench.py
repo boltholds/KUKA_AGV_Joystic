@@ -86,10 +86,11 @@ class BenchRunTests(unittest.TestCase):
              patch.dict('os.environ',{'ROS_DOMAIN_ID':'42'}), \
              patch.object(bench_pulse.time,'monotonic',lambda:clock[0]), \
              patch.object(bench_pulse.time,'sleep',lambda dt:None), \
-             patch.object(bench_pulse.select,'select',lambda *args:([True],[],[])), \
-             patch.object(sys,'stdin',io.StringIO(confirm+'\n')), redirect_stdout(io.StringIO()):
+             patch.object(bench_pulse.select,'select',lambda *args:([True] if confirm is not None else [],[],[])), \
+             patch.object(sys,'stdin',io.StringIO('' if confirm in (None,'EOF') else confirm+'\n')), redirect_stdout(io.StringIO()):
             if confirm != 'GO' or fail_publish:
-                with self.assertRaises(RuntimeError): bench_pulse.run('/test','forward')
+                expected = 'Confirmation expired' if confirm is None else 'Control input closed' if confirm == 'EOF' else 'Unexpected confirmation' if confirm != 'GO' else 'mock publish failure'
+                with self.assertRaisesRegex(RuntimeError, expected): bench_pulse.run('/test','forward')
             else:
                 self.assertEqual(bench_pulse.run('/test','forward'),0)
         return frames
@@ -97,5 +98,8 @@ class BenchRunTests(unittest.TestCase):
         self.assertEqual(self.run_mock(),[(.03,0.)]+[(0.,0.)]*5)
     def test_no_motion_without_confirmation(self):
         self.assertEqual(self.run_mock('NO'),[])
+    def test_timeout_and_eof_never_move(self):
+        self.assertEqual(self.run_mock(None),[])
+        self.assertEqual(self.run_mock('EOF'),[])
     def test_zero_on_publish_exception(self):
         self.assertEqual(self.run_mock(fail_publish=True),[(.03,0.)]+[(0.,0.)]*5)

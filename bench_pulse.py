@@ -7,6 +7,7 @@ import sys
 import time
 
 PULSE_SECONDS = .1
+CONFIRM_SECONDS = 20
 DIRECTIONS = {'forward': (.03, 0.), 'turn': (0., .03)}
 
 
@@ -93,18 +94,27 @@ def run(namespace, direction):
             spin(); reason = check()
         if reason or not rclpy.ok():
             raise RuntimeError('Preflight refused: '+str(reason))
-        print('READY: confirm local stand, guards, E-stop, then type GO within 5 seconds', flush=True)
-        deadline = time.monotonic()+5
+        deadline = time.monotonic()+CONFIRM_SECONDS
+        print('READY: confirm local stand, guards, E-stop, then type GO within {} seconds'.format(CONFIRM_SECONDS), flush=True)
         confirmed = False
         while time.monotonic() < deadline and rclpy.ok():
             spin()
-            if check():
-                raise RuntimeError('Preflight changed; no motion sent')
+            reason = check()
+            if reason:
+                raise RuntimeError('Preflight changed: '+reason+'; no motion sent')
             if select.select([sys.stdin], [], [], 0)[0]:
-                confirmed = sys.stdin.readline().strip() == 'GO'
+                line = sys.stdin.readline()
+                if not line:
+                    raise RuntimeError('Control input closed (EOF); no motion sent')
+                if line.strip() != 'GO':
+                    raise RuntimeError('Unexpected confirmation token; no motion sent')
+                confirmed = True
                 break
-        if not confirmed or time.monotonic() >= deadline or check() or not rclpy.ok():
-            raise RuntimeError('Confirmation missing/expired; no motion sent')
+        if not confirmed or time.monotonic() >= deadline:
+            raise RuntimeError('Confirmation expired; no motion sent')
+        reason = check()
+        if reason or not rclpy.ok():
+            raise RuntimeError('Final preflight refused: '+str(reason)+'; no motion sent')
         sent = True
         deadline = time.monotonic()+PULSE_SECONDS
         pub.publish(message(RemoteControl, direction))
