@@ -6,6 +6,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, simpledialog, messagebox
 from ros_telemetry import _remote_python
+from focus_guard import safe_focus_get
 from bench_pulse import MODES, KEY_DIRECTIONS, CONFIRM_SECONDS
 
 
@@ -325,7 +326,7 @@ class BenchDialog:
 
     def focus_check(self):
         if self.busy and self.ready_until and self.session_mode in ('keyboard','held'):
-            focus = self.window.focus_get()
+            focus = safe_focus_get(self.window)
             if focus not in (self.keypad,self.pad):
                 self.end_hold(); self.mouse_down=False
                 if self.go.is_set():
@@ -377,7 +378,7 @@ class BenchDialog:
                 self.prompt.set('Confirmation expired — prepare again after session ends')
                 self.fire.configure(state='disabled')
         if self.session_mode=='held' and self.go.is_set() and self.held_key:
-            if self.verified.get() and self.window.focus_get() in (self.keypad,self.pad):
+            if self.verified.get() and safe_focus_get(self.window) in (self.keypad,self.pad):
                 self.held.refresh()
             else:
                 self.end_hold()

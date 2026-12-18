@@ -9,6 +9,7 @@ from motor_controller import MotorController, SimulationWorker
 from kuka_driver.joystick import JoystickSimulation
 from bench_desktop import BenchDialog
 from robot_shadow import MotionShadow
+from focus_guard import safe_focus_get
 from ros_telemetry import SSHReader, DEFAULT_NS, TOPICS as ROS_TOPICS, summary as ros_summary
 from datetime import datetime, timezone
 
@@ -313,7 +314,7 @@ class App:
         self.ros_status.set("ROS 2 disconnected")
 
     def check_focus(self):
-        focus=self.root.focus_get()
+        focus=safe_focus_get(self.root)
         if (focus is None or focus.winfo_toplevel() is not self.root
                 or isinstance(focus,(tk.Entry,ttk.Entry,ttk.Combobox,tk.Text))):
             if self.keys or self.drag:
