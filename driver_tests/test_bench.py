@@ -1,6 +1,6 @@
 import unittest
 from types import SimpleNamespace
-from bench_pulse import permit, message, confirmed_direction, held_loop, await_hold, HOLD_LIMIT, tray_message, tray_permit, TrayHeightWindow, lift_guard, lift_request
+from bench_pulse import permit, message, confirmed_direction, held_loop, await_hold, HOLD_LIMIT, tray_message, tray_permit, TrayHeightWindow, lift_guard, lift_request, auxiliary_rest, TRAY_HOLD_LIMIT, TRAY_HOLD_PERIOD, TRAY_HOLD_LEASE
 from bench_desktop import command, KeyboardGate, HeldInput, pad_key
 
 class BenchTests(unittest.TestCase):
@@ -138,6 +138,33 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(lift_request(SimpleNamespace,'DOWN',s,1234).cmd_type,1)
         with self.assertRaises(ValueError):
             lift_request(SimpleNamespace,'UP',s,1234)
+
+    def test_combined_chassis_rejects_lift_or_tray_motion(self):
+        s=self._lift_status()
+        self.assertIsNone(auxiliary_rest(s,(0.,0.)))
+        s.lift_speed=.012
+        self.assertIn('lift_speed',auxiliary_rest(s,(0.,0.)))
+        s.lift_speed=0.
+        s.pod_height=.001
+        self.assertIn('height',auxiliary_rest(s,(0.,0.)))
+        s.pod_height=0.
+        s.pod_angle=.01
+        self.assertIn('angle',auxiliary_rest(s,(0.,0.)))
+
+    def test_tray_hold_requires_fresh_lease_and_stays_bounded(self):
+        from unittest.mock import patch
+        clock=[0.]
+        frames=[]
+        def spin(): clock[0]+=.005
+        def renew(seq,key,end,spin,check,ok):
+            self.assertEqual(key,'Q')
+            self.assertLessEqual(end-clock[0],TRAY_HOLD_LEASE+1e-8)
+            return True if seq<3 else 'released'
+        with patch('bench_pulse.time.monotonic',side_effect=lambda:clock[0]):
+            reason=held_loop('Q',frames.append,spin,lambda **kw:None,lambda:True,renew,
+                             duration=TRAY_HOLD_LIMIT,period=TRAY_HOLD_PERIOD,lease_time=TRAY_HOLD_LEASE)
+        self.assertEqual(reason,'operator released')
+        self.assertEqual(frames,['Q']*3)
 
     def test_remote_command_validation(self):
         self.assertIn('docker exec -i ros2runtime',command('/test','forward'))

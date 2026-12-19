@@ -8,7 +8,7 @@ from tkinter import ttk, simpledialog, messagebox
 from motor_controller import MotorController, SimulationWorker
 from kuka_driver.joystick import JoystickSimulation
 from bench_desktop import BenchDialog, pad_key
-from main_bench import MainBenchSession
+from main_bench import MainBenchSession, COMBINED_KEYS, axis_mode, combined_completed
 from robot_shadow import MotionShadow
 from focus_guard import safe_focus_get, physical_hold, physical_hold_state, continuous_supported
 from ros_telemetry import SSHReader, DEFAULT_NS, TOPICS as ROS_TOPICS, summary as ros_summary
@@ -151,6 +151,7 @@ class App:
         self.ros_reader = None
         self.bench_dialog = None
         self.real_session = MainBenchSession()
+        self.combined_armed=False
         self.control_mode = tk.StringVar(value="Simulation")
         self.real_verified = tk.BooleanVar(value=False)
         self.real_status = tk.StringVar(value="Simulation — no hardware commands")
@@ -204,7 +205,7 @@ class App:
         left = tk.Frame(body,bg=self.panel,width=350); left.pack(side="left",fill="y",expand=False,padx=(0,8)); left.pack_propagate(False)
         right = tk.Frame(body,bg=self.panel); right.pack(side="right",fill="both",expand=True,padx=(8,0))
         self.label(left,"Virtual joystick",self.panel,15).pack(pady=(12,3))
-        self.control_select=ttk.Combobox(left,textvariable=self.control_mode,values=("Simulation","Real bench","Real tray","Real lift"),state="readonly",width=18)
+        self.control_select=ttk.Combobox(left,textvariable=self.control_mode,values=("Simulation","Real all","Real bench","Real tray","Real lift"),state="readonly",width=18)
         self.control_select.pack(pady=3)
         self.control_select.bind("<<ComboboxSelected>>",self.control_changed)
         self.input_hint=self.label(left,"SIM: SPACE + WASD / drag; ↑↓ lift",self.panel,10)
@@ -358,7 +359,7 @@ class App:
         self.ros_reader.start()
 
     def disconnect_ros(self):
-        if self.real_session.busy:
+        if self.real_session.busy or getattr(self,"combined_armed",False):
             self.clear_input()
         if self.bench_dialog and self.bench_dialog.window.winfo_exists() and self.bench_dialog.busy:
             self.bench_dialog.end_hold(); self.bench_dialog.cancel.set()
@@ -371,10 +372,13 @@ class App:
         self.ros_status.set("ROS 2 disconnected")
 
     def real_mode(self):
-        return self.control_mode.get() in ("Real bench","Real tray","Real lift")
+        return self.control_mode.get() in ("Real all","Real bench","Real tray","Real lift")
 
     def tray_mode(self):
-        return self.control_mode.get() in ("Real tray","Real lift")
+        return self.control_mode.get() in ("Real all","Real tray","Real lift")
+
+    def combined_mode(self):
+        return self.control_mode.get()=="Real all"
 
     def lift_mode(self):
         return self.control_mode.get()=="Real lift"
@@ -385,8 +389,8 @@ class App:
         if self.real_mode():
             self.real_panel.pack(before=self.pad,pady=4)
             self.sim_settings.pack_forget()
-            self.input_hint.config(text="LIFT: ↑/↓ one full cycle; release cannot stop" if self.lift_mode() else "TRAY: Q/E — one short jog" if self.tray_mode() else "REAL: hold WASD or drag pad; release to stop")
-            self.real_check.configure(text="Unloaded lift / clear area / local E-stop verified" if self.lift_mode() else "Free tray / stand / E-stop verified" if self.tray_mode() else "Restrained stand / guards / E-stop verified")
+            self.input_hint.config(text="ALL: WASD / Q/E / ↑↓ — keyboard" if self.combined_mode() else "LIFT: ↑/↓ one full cycle; release cannot stop" if self.lift_mode() else "TRAY: Q/E — one short jog" if self.tray_mode() else "REAL: hold WASD or drag pad; release to stop")
+            self.real_check.configure(text="Unloaded stand / clear area / E-stop" if self.combined_mode() else "Unloaded lift / clear area / local E-stop verified" if self.lift_mode() else "Free tray / stand / E-stop verified" if self.tray_mode() else "Restrained stand / guards / E-stop verified")
             self.real_status.set("Not prepared — no hardware commands")
             self.view_mode.set("Robot shadow")
         else:
@@ -397,7 +401,7 @@ class App:
             widget.configure(state="disabled" if self.real_mode() else "normal")
 
     def real_check_changed(self):
-        if not self.real_verified.get() and self.real_session.busy:
+        if not self.real_verified.get() and (self.real_session.busy or getattr(self,"combined_armed",False)):
             self.clear_input()
 
     def prepare_real(self):
@@ -412,6 +416,24 @@ class App:
         reader=self.connected_reader()
         if reader is None:
             self.real_status.set("Connect ROS 2 first — no second SSH login")
+            return
+        if hasattr(self,"combined_armed") and self.combined_mode():
+            if not messagebox.askokcancel("Real all — supervised bench",
+                    "WASD: held chassis. Q/E: bounded tray hold test. Arrows: one full lift cycle. "
+                    "Lift cannot be cancelled by release, app close or SSH loss.\n\n"
+                    "Confirm approved unloaded stand, free wheels and tray, clear pinch points, "
+                    "local operator and hardware E-stop. Do not use another controller.",
+                    parent=self.root):
+                return
+            if any(physical_hold_state(k,False) is not False for k in COMBINED_KEYS):
+                self.real_status.set("Release all motion keys before preparing")
+                return
+            self.clear_input()
+            self.real_pressed.clear()
+            self.combined_armed=True
+            self.pad.focus_set()
+            self.view_mode.set("Robot shadow")
+            self.real_status.set("SELECT axis with a key; press again after READY")
             return
         if self.tray_mode() and self.lift_mode():
             if not messagebox.askokcancel("Real lift — full cycle",
@@ -448,6 +470,7 @@ class App:
                 self.clear_input()
 
     def clear_input(self):
+        self.combined_armed=False
         self.keys.clear(); self.drag=False; self.xy=(0.,0.)
         self.real_mouse=False
         self.real_session.clear_pending()
@@ -489,6 +512,38 @@ class App:
                 self.release_real_input()
             else:
                 self.clear_input()
+    def combined_keydown(self,key,fresh,widget):
+        """One channel at a time; first key selects axis, fresh press starts it."""
+        mode=axis_mode(key)
+        if mode is None or not fresh or widget is not self.pad:
+            return
+        if not self.combined_armed or not self.real_verified.get() or safe_focus_get(self.root) is not self.pad:
+            return
+        session=self.real_session
+        if session.busy and session.go.is_set():
+            if session.mode!='lift_cycle' and session.active_key and key!=session.active_key:
+                self.release_real_input()
+            return  # no queued cross-axis intent
+        if not physical_hold(key,False) or any(physical_hold_state(k,False) is not False for k in COMBINED_KEYS if k!=key):
+            return
+        if session.busy:
+            if session.mode==mode and session.ready():
+                session.begin(key,True)
+            return
+        if self.bench_dialog and self.bench_dialog.window.winfo_exists():
+            self.clear_input()
+            self.real_status.set("Close the separate Bench pulse window first")
+            return
+        reader=self.connected_reader()
+        if reader is None:
+            self.clear_input()
+            self.real_status.set("Connect ROS 2 first")
+            return
+        if session.start(reader,mode=mode):
+            self.control_select.configure(state="disabled")
+            self.real_prepare.configure(state="disabled")
+            self.real_status.set("Preflight: release key, then press again after READY")
+
     def keydown(self,e):
         if self.real_mode():
             key=e.keysym.lower()
@@ -496,6 +551,9 @@ class App:
                 self.clear_input(); return "break"
             fresh=key not in self.real_pressed
             self.real_pressed.add(key)
+            if hasattr(self,"combined_armed") and self.combined_mode():
+                self.combined_keydown(key.upper(),fresh,e.widget)
+                return "break"
             if self.tray_mode():
                 if self.lift_mode():
                     if key in ("up","down") and fresh and e.widget is self.pad and self.real_session.ready():
@@ -708,7 +766,7 @@ class App:
                 self.shadow.disconnect()
                 self.ros_status.set("ROS 2 disconnected: "+v)
                 self.ros_reader=None
-                if self.real_session.busy: self.clear_input()
+                if self.real_session.busy or self.combined_armed: self.clear_input()
             elif k=="status": self.ros_status.set(v)
             elif k=="sample":
                 kind,data,received,sample_time,sequence=v
@@ -731,7 +789,13 @@ class App:
                       and reader is not None and self.real_session.start(reader,rearm=True))
             if not rearming:
                 self.real_session.clear_pending()
-                self.real_verified.set(False)
+                keep_combined=(self.combined_mode() and self.combined_armed
+                               and self.real_verified.get() and reader is not None
+                               and safe_focus_get(self.root) is self.pad
+                               and combined_completed(self.real_session))
+                if not keep_combined:
+                    self.combined_armed=False
+                    self.real_verified.set(False)
                 self.control_select.configure(state="readonly")
                 self.real_prepare.configure(state="normal")
         self.check_focus()
@@ -739,6 +803,9 @@ class App:
             allowed=(self.real_mode() and self.real_verified.get()
                      and safe_focus_get(self.root) is self.pad)
             if self.real_session.active_key:
+                if self.combined_mode():
+                    allowed=allowed and all(physical_hold_state(k,False) is False for k in COMBINED_KEYS
+                                            if k!=self.real_session.active_key)
                 physical=physical_hold_state(self.real_session.active_key,self.real_mouse)
                 if allowed and physical is False:
                     # Windows may report the release before Tk dispatches KeyRelease.
@@ -753,7 +820,10 @@ class App:
                                                  physical is True,single)
             set_changed(self.real_status,self.real_session.status)
         elif done:
-            set_changed(self.real_status,self.real_session.status)
+            status=self.real_session.status
+            if self.combined_mode() and self.combined_armed:
+                status+="; verify rest, then SELECT next axis"
+            set_changed(self.real_status,status)
         if self.real_mode():
             x,y={"W":(0.,1.),"S":(0.,-1.),"A":(-1.,0.),"D":(1.,0.)}.get(self.real_session.active_key,(0.,0.))
             self.motor.submit(0.,0.,False)
@@ -766,7 +836,7 @@ class App:
         command=history[-1]
         v,w=command.v,command.w
         self.pose=self.driver_sim.advance(command,dt)
-        self.motor_state.config(text=("REAL LIFT · one full cycle" if self.lift_mode() else "REAL TRAY · one jog" if self.tray_mode() else "REAL BENCH · hold to move") if self.real_mode() else f"SIM: {command.state} · lift {self.driver_sim.lift_fraction*100:.0f}%")
+        self.motor_state.config(text=("REAL ALL · one active axis" if self.combined_mode() else "REAL LIFT · one full cycle" if self.lift_mode() else "REAL TRAY · one jog" if self.tray_mode() else "REAL BENCH · hold to move") if self.real_mode() else f"SIM: {command.state} · lift {self.driver_sim.lift_fraction*100:.0f}%")
         if math.hypot(self.pose[0]-self.path[-1][0],self.pose[1]-self.path[-1][1])>.015:
             self.path.append(self.pose[:2]); self.path=self.path[-1500:]
         pad_key_now=(round(x,3),round(y,3),self.real_mode())

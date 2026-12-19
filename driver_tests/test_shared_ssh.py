@@ -110,3 +110,21 @@ class SharedSSHTests(unittest.TestCase):
         held=Mock(current=Mock(return_value='UP'))
         worker(r,'lift_cycle',queue.Queue(),go,threading.Event(),intent,held)
         self.assertEqual(sent,[b'GO UP\n'])
+
+    def test_tray_hold_renews_q_and_releases_without_retry(self):
+        frames=[b'READY: local stand\n']; sent=[]
+        def send(frame):
+            sent.append(frame)
+            if frame.startswith(b'GO '): frames.append(b'NEXT 1\n')
+            elif frame.startswith(b'HOLD '): frames.append(b'NEXT 2\n')
+        ch=Mock(recv_ready=Mock(side_effect=lambda:bool(frames)),
+                recv=Mock(side_effect=lambda n:frames.pop(0)),
+                recv_stderr_ready=Mock(return_value=False),
+                exit_status_ready=Mock(side_effect=lambda:b'RELEASE\n' in sent),
+                recv_exit_status=Mock(return_value=0),sendall=Mock(side_effect=send))
+        r=Mock(namespace='/ns',is_ready=Mock(return_value=True),open_control_channel=Mock(return_value=ch))
+        go=threading.Event(); go.set()
+        intent=queue.Queue(); intent.put('GO Q')
+        held=Mock(current=Mock(side_effect=['Q','Q',None]),was_released=Mock(return_value=True))
+        worker(r,'tray_hold',queue.Queue(),go,threading.Event(),intent,held)
+        self.assertEqual(sent,[b'GO Q\n',b'HOLD 1 Q\n',b'RELEASE\n'])

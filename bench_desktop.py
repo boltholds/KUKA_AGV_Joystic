@@ -45,14 +45,14 @@ def worker(reader, direction, events, go, cancel, intent, held):
                 while b'\n' in buf:
                     line, buf = buf.split(b'\n', 1)
                     line = line.decode('utf-8', 'replace')
-                    if direction in STREAM_MODES and line.startswith('NEXT ') and sent:
+                    if direction in STREAM_MODES+('tray_hold',) and line.startswith('NEXT ') and sent:
                         seq = line[5:]
                         active = held.current()
                         if not seq.isdigit() or len(seq)>12 or active is None:
-                            channel.sendall(b'RELEASE\n' if direction == 'continuous' and seq.isdigit() and len(seq)<=12 and held.was_released() else b'STOP\n')
+                            channel.sendall(b'RELEASE\n' if direction in ('continuous','combined_chassis','tray_hold') and seq.isdigit() and len(seq)<=12 and held.was_released() else b'STOP\n')
                         else:
-                            channel.sendall(('HOLD '+seq+' '+KEY_DIRECTIONS[active]+'\n').encode('ascii'))
-                            if direction == 'continuous':
+                            channel.sendall(('HOLD '+seq+' '+(active if direction=='tray_hold' else KEY_DIRECTIONS[active])+'\n').encode('ascii'))
+                            if direction in ('continuous','combined_chassis'):
                                 # Only an active hold response extends the desktop deadline.
                                 # Robot-side lease remains much shorter and independent.
                                 deadline = time.monotonic()+10
@@ -78,14 +78,14 @@ def worker(reader, direction, events, go, cancel, intent, held):
                     return
                 sent = True  # Never retry after an ambiguous send.
                 token = intent.get_nowait()
-                if direction in STREAM_MODES+('tray_pulse','lift_cycle') and held.current() != token.removeprefix('GO '):
+                if direction in STREAM_MODES+('tray_pulse','tray_hold','lift_cycle') and held.current() != token.removeprefix('GO '):
                     events.put(('log', 'Input released before GO; no command sent.'))
                     return
                 channel.sendall((token+'\n').encode('ascii'))
-                if direction == 'continuous':
+                if direction in ('continuous','combined_chassis'):
                     deadline = time.monotonic()+10
                 events.put(('log', token+' sent over SSH; waiting for robot result.'))
-            time.sleep(.02)
+            time.sleep(.005 if direction=='tray_hold' else .02)
         if not cancel.is_set():
             events.put(('log', 'Connection ended or timed out; physical stop not established by this client.'))
     except Exception as exc:
@@ -213,7 +213,7 @@ class BenchDialog:
         ttk.Label(self.window, text=f'{user}@{host}   {namespace}').pack(pady=5)
         ttk.Label(self.window, text='Held mode: one bounded 1 s stream per preparation. Physical E-stop required.').pack(pady=5)
         ttk.Checkbutton(self.window, variable=self.verified, text='Robot restrained; wheels clear; approved guards, manual operation and E-stop verified').pack(pady=5)
-        self.selector = ttk.Combobox(self.window, textvariable=self.direction, values=[mode for mode in MODES if mode not in ("continuous","tray_pulse","lift_cycle")], state='readonly')
+        self.selector = ttk.Combobox(self.window, textvariable=self.direction, values=[mode for mode in MODES if mode not in ("continuous","combined_chassis","tray_pulse","tray_hold","lift_cycle")], state='readonly')
         self.selector.pack(pady=4)
         self.prepare = ttk.Button(self.window, text='Prepare / check robot', command=self.start)
         self.prepare.pack(pady=4)

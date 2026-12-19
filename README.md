@@ -198,3 +198,36 @@ error. There is NO software cancellation implemented for this mode, and
 the observation deadline is NOT a motion timeout. Verify completion locally;
 use the local hardware E-stop if needed. No automatic retry or rearming.
 The original lift rest-speed limit remains 0.001 reported units.
+
+
+### Real all — single-channel supervised commissioning
+
+Windows physical keyboard polling is required. Select **Real all**, verify
+the unloaded restrained bench, free wheels/tray and local hardware E-stop,
+then Prepare. Press a motion key once to select its axis and launch a fresh
+robot-side preflight. Release it and press a key of that axis again after
+READY. No command is dispatched merely by selecting the axis or by a key
+held through preparation. WASD controls chassis, Q/E controls tray, and
+Up/Down requests one full OEM lift cycle. Mouse drag remains available in
+the separate Real bench mode, not in Real all.
+
+Only one motion worker/channel may be active; there are no queued cross-axis
+commands. Chassis motion additionally checks measured lift speed, height
+and tray angle and watches for other tray-topic traffic. A new task
+requires another fresh preflight after the previous task reports rest and
+exits normally. Unexpected feedback, lost input lease or uncertain task
+result disarms the combined session. These are software interlocks within
+this client; not certified safety functions or exclusive robot arbitration.
+
+Q/E sends repeated native 50 ms-timeout jog frames under fresh physical-input
+leases, with the original velocity/acceleration and a one-second commissioning
+cap. Release or lease failure ends new requests; no zero-speed/default-speed
+tray frame is invented. Check reported angle change and subsequent stable
+rest, and verify physical stop locally. The timeout behavior has not yet
+been physically validated for a repeated stream; no unrestricted continuous
+tray control is enabled. Network delay may interrupt the test.
+
+A lift request is a FULL CYCLE and can continue after release, app exit or
+SSH loss. No remote cancellation or safety stop is implemented. Stay at
+the approved stand, with local independently available hardware E-stop.
+Verify each result physically; do not use other controllers concurrently.

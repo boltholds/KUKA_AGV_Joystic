@@ -10,6 +10,22 @@ from bench_desktop import worker, HeldInput
 from bench_pulse import KEY_DIRECTIONS, TRAY_KEYS, LIFT_KEYS
 
 SWITCH_WAIT = 5.0
+COMBINED_KEYS = tuple(KEY_DIRECTIONS)+tuple(TRAY_KEYS)+tuple(LIFT_KEYS)
+
+def axis_mode(key):
+    if key in KEY_DIRECTIONS: return 'combined_chassis'
+    if key in TRAY_KEYS: return 'tray_hold'
+    if key in LIFT_KEYS: return 'lift_cycle'
+    return None
+
+def combined_completed(session):
+    """No new axis after an ambiguous or unsuccessful preceding task."""
+    if session.busy or session.error is not None or not session.rest_reported or session.exit_code!='0':
+        return False
+    if session.mode=='combined_chassis':
+        return session.rearmable
+    return session.mode in ('tray_hold','lift_cycle')
+
 
 
 class MainBenchSession:
@@ -36,7 +52,7 @@ class MainBenchSession:
         self.mode="continuous"
 
     def start(self,reader, *, rearm=False, mode="continuous"):
-        if mode not in ("continuous","tray_pulse","lift_cycle") or (rearm and mode!="continuous"):
+        if mode not in ("continuous","combined_chassis","tray_pulse","tray_hold","lift_cycle") or (rearm and mode!="continuous"):
             return False
         if self.busy or (rearm and not self.rearmable) or reader is None or not reader.is_ready():
             return False
@@ -66,7 +82,7 @@ class MainBenchSession:
         return self.busy and not self.go.is_set() and not self.cancel.is_set() and time.monotonic()<self.ready_until
 
     def begin(self,key,allowed):
-        if not allowed or key not in (TRAY_KEYS if self.mode=="tray_pulse" else LIFT_KEYS if self.mode=="lift_cycle" else KEY_DIRECTIONS) or not self.ready():
+        if not allowed or key not in (TRAY_KEYS if self.mode in ("tray_pulse","tray_hold") else LIFT_KEYS if self.mode=="lift_cycle" else KEY_DIRECTIONS) or not self.ready():
             return False
         self.clear_pending()
         self.rearming=False
@@ -74,7 +90,7 @@ class MainBenchSession:
         self.active_key=key
         self.intent.put_nowait('GO '+key)
         self.go.set()
-        self.status=('One full lift cycle requested — release does NOT cancel' if self.mode=='lift_cycle' else 'One tray jog requested — verify rest' if self.mode=='tray_pulse' else 'Held command submitted — release to request zero')
+        self.status=('One full lift cycle requested — release does NOT cancel' if self.mode=='lift_cycle' else 'Tray hold test — release to cease requests' if self.mode=='tray_hold' else 'One tray jog requested — verify rest' if self.mode=='tray_pulse' else 'Held command submitted — release to request zero')
         return True
 
     def stop(self,reason=None):
@@ -175,7 +191,7 @@ class MainBenchSession:
             elif kind=='done':
                 self.held.stop(); self.active_key=None
                 self.busy=False; self.ready_until=0.
-                self.rearmable=bool(self.mode=='continuous' and self.normal_release and self.release_reported and self.rest_reported
+                self.rearmable=bool(self.mode in ('continuous','combined_chassis') and self.normal_release and self.release_reported and self.rest_reported
                                     and self.exit_code=='0' and self.error is None)
                 if not self.rearmable:
                     self.clear_pending()
@@ -184,7 +200,7 @@ class MainBenchSession:
                 self.status=(self.error+' — ' if self.error else (last+' — ' if last else ''))+'Session ended; verify rest'
                 done_event=True
         if self.ready():
-            self.status=('READY — hold ↑/↓ for one full cycle ({} s)' if self.mode=='lift_cycle' else 'READY — hold Q/E for one tray jog ({} s)' if self.mode=='tray_pulse' else 'READY — hold WASD or drag pad ({} s)').format(int(self.ready_until-time.monotonic())+1)
+            self.status=('READY — hold ↑/↓ for one full cycle ({} s)' if self.mode=='lift_cycle' else 'READY — hold Q/E for a bounded test ({} s)' if self.mode=='tray_hold' else 'READY — hold Q/E for one tray jog ({} s)' if self.mode=='tray_pulse' else 'READY — hold WASD or drag pad ({} s)').format(int(self.ready_until-time.monotonic())+1)
         elif self.busy and self.ready_until and not self.go.is_set() and not self.cancel.is_set():
             self.stop()
             self.status='Preparation expired — prepare again'

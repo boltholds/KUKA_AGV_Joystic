@@ -3,7 +3,7 @@ import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from main_bench import MainBenchSession
+from main_bench import MainBenchSession, axis_mode, combined_completed
 from kuka_joystick import App
 
 class MainBenchSessionTests(unittest.TestCase):
@@ -168,6 +168,29 @@ class MainBenchSessionTests(unittest.TestCase):
         s.events.put(('done',None)); s.poll()
         self.assertFalse(s.rearmable)
 
+    def test_combined_route_and_completion_requires_confirmed_rest(self):
+        self.assertEqual([axis_mode(k) for k in ('W','Q','UP','DOWN','S','E','X')],
+                         ['combined_chassis','tray_hold','lift_cycle','lift_cycle','combined_chassis','tray_hold',None])
+        s=MainBenchSession(); s.mode='lift_cycle'; s.exit_code='0'
+        self.assertFalse(combined_completed(s))
+        s.rest_reported=True
+        self.assertTrue(combined_completed(s))
+        s.busy=True
+        self.assertFalse(combined_completed(s))
+        s.busy=False; s.error='uncertain'
+        self.assertFalse(combined_completed(s))
+
+    def test_tray_hold_one_direction_no_cross_axis_switch(self):
+        s=MainBenchSession()
+        with patch('main_bench.threading.Thread'):
+            self.assertTrue(s.start(Mock(is_ready=Mock(return_value=True)),mode='tray_hold'))
+        s.ready_until=time.monotonic()+2
+        self.assertFalse(s.begin('W',True))
+        self.assertTrue(s.begin('Q',True))
+        self.assertFalse(s.begin('E',True))
+        self.assertFalse(s.request_switch('W',True))
+        self.assertEqual(s.intent.get_nowait(),'GO Q')
+
     def test_start_reuses_continuous_transport_only(self):
         s=MainBenchSession()
         with patch('main_bench.threading.Thread') as thread:
@@ -220,3 +243,25 @@ class MainPadRouteTests(unittest.TestCase):
         with patch("kuka_joystick.continuous_supported",return_value=True):
             App.prepare_real(app)
         session.start.assert_not_called()
+
+    def test_combined_select_is_not_a_command_and_needs_fresh_ready_press(self):
+        pad=Mock(); session=Mock(busy=False); session.start.return_value=True
+        app=SimpleNamespace(pad=pad,root=Mock(),combined_armed=True,real_verified=Mock(get=Mock(return_value=True)),
+            real_session=session,bench_dialog=None,connected_reader=Mock(return_value=Mock()),
+            control_select=Mock(),real_prepare=Mock(),real_status=Mock(),release_real_input=Mock())
+        with patch('kuka_joystick.safe_focus_get',return_value=pad), patch('kuka_joystick.physical_hold',return_value=True), patch('kuka_joystick.physical_hold_state',return_value=False):
+            App.combined_keydown(app,'Q',True,pad)
+            session.start.assert_called_once_with(app.connected_reader.return_value,mode='tray_hold')
+            session.begin.assert_not_called()
+            session.busy=True; session.mode='tray_hold'; session.go.is_set.return_value=False
+            session.ready.return_value=True
+            App.combined_keydown(app,'Q',False,pad)
+            session.begin.assert_not_called()
+            App.combined_keydown(app,'UP',True,pad)
+            session.begin.assert_not_called()
+            App.combined_keydown(app,'Q',True,pad)
+            session.begin.assert_called_once_with('Q',True)
+            session.go.is_set.return_value=True; session.mode='lift_cycle'; session.active_key='UP'
+            App.combined_keydown(app,'W',True,pad)
+            app.release_real_input.assert_not_called()
+            self.assertEqual(session.begin.call_count,1)
