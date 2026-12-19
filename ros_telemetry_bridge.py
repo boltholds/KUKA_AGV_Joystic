@@ -83,20 +83,24 @@ def main():
             subscriptions.append(node.create_subscription(
                 getattr(msg, type_name), namespace + "/" + kind, callback(kind), qos))
         emit({"type": "ready", "namespace": namespace})
-        next_send = time.monotonic()
+        next_send = {kind: time.monotonic() for kind in TOPICS}
+        sequence = {kind: 0 for kind in TOPICS}
         while rclpy.ok() and not closed.is_set() and time.monotonic() - heartbeat[0] < 12:
             rclpy.spin_once(node, timeout_sec=0.1)
             now = time.monotonic()
-            if now >= next_send:
-                for kind, (received, message) in list(pending.items()):
-                    del pending[kind]
-                    try:
-                        data = message_to_json(message)
-                        emit({"type": "sample", "topic": kind, "data": data,
-                              "sample_age": max(0, now - received)})
-                    except (TypeError, ValueError, OverflowError) as exc:
-                        print("Cannot serialize %s: %s" % (kind, exc), file=sys.stderr, flush=True)
-                next_send = now + 0.5
+            for kind, (received, message) in list(pending.items()):
+                if now < next_send[kind]:
+                    continue
+                del pending[kind]
+                next_send[kind] = now + (.1 if kind == 'status' else .5)
+                sequence[kind] += 1
+                try:
+                    data = message_to_json(message)
+                    emit({"type": "sample", "topic": kind, "data": data,
+                          "sample_age": max(0, now - received),
+                          "sample_time": received, "sequence": sequence[kind]})
+                except (TypeError, ValueError, OverflowError) as exc:
+                    print("Cannot serialize %s: %s" % (kind, exc), file=sys.stderr, flush=True)
     finally:
         node.destroy_node()
         rclpy.shutdown()

@@ -2,7 +2,7 @@
 
 Python/Tkinter desktop prototype for testing differential-drive joystick input and observing VDA 5050 MQTT and native ROS 2 telemetry over SSH.
 
-**Motion is simulated only.** Both telemetry clients are read-only: the MQTT client subscribes, and the temporary ROS 2 reader only subscribes to diagnostic topics. No orders, velocity commands or instant actions are published. This prototype is not a safety controller or a replacement for an approved manual control device.
+**The main joystick and WASD default to simulation.** An explicit Windows Real bench mode supports a continuously renewed hold on a restrained robot. MQTT and ROS telemetry clients are read-only. A separate experimental **Bench pulse…** dialog can request one bounded real ROS 2 pulse on a physically restrained robot, after fresh preflight and explicit confirmation. No autonomous real drive or VDA orders are implemented. This prototype is not a safety controller or a replacement for an approved manual control device.
 
 ## Windows 11
 
@@ -85,7 +85,7 @@ disconnected. No vendor command fields are guessed.
   latest local command frames, and separately see reported KUKA wheel speeds and
   currents from the existing read-only ROS 2 status subscription. Vendor wheel fields
   retain raw names and units. Old samples are labeled stale.
-- A physical motor transport remains unimplemented pending verified semantics,
+- Continuous physical motor transport remains unimplemented pending verified semantics,
   approved enable/stop behavior and a manufacturer-supported commissioning procedure.
 
 ## Self-test
@@ -102,3 +102,99 @@ The self-test checks joystick normalization, simulated kinematics, topic filteri
 - Verify the VDA adapter configuration and operating modes.
 - Add a map viewer and offline route editor.
 - Keep diagnostic monitoring separated from any subsequently validated motion-control integration.
+
+## TechVill driver core v0.1
+
+The desktop joystick now feeds the existing ramp/deadman model into the shared
+`kuka_driver` simulation core; its trajectory uses the same simulated chassis as
+the driver CLI. Real robot telemetry remains independent and cannot enable motion.
+
+```bash
+python3 -m kuka_driver simulate
+python3 kuka_joystick.py --self-test
+```
+
+See [DRIVER.md](DRIVER.md) for the architecture, standalone ROS 2 receive-only
+probe and verification steps. Live command publishing is intentionally absent:
+the native control-mode semantics and controller-level stop/timeout require
+confirmation, and hardware commissioning has not been performed. The simulator
+and software checks are not safety-rated.
+
+## Restrained bench pulse (experimental)
+
+Only for a rated fixture with clear wheels, an operator at the verified hardware E-stop, approved manual mode and intact safeguards. Start the GUI as usual and select **Bench pulse…**. Select `forward`, `turn`, or `keyboard`, acknowledge the fixture, and click Prepare. Once READY appears, click Send ONE pulse (button modes) or use the keyboard chord within the visible countdown (up to 18 seconds; robot-side window 20 seconds). Each attempt requires a new preparation; no automatic retry. The main-window keyboard and virtual pad are simulated unless explicitly switched to Real bench mode (see below). In the separate Bench pulse window, select `keyboard`, prepare, wait for READY, focus the keyboard pad, then press SPACE and one fresh W/A/S/D key. The robot accepts exactly one whitelisted directional token per preparation, then sends zeros; holding keys does not repeat pulses. SPACE must be pressed after READY. Escape or keyboard focus loss cancels preparation before dispatch. SPACE is a software UI interlock, not a safety-rated enabling device; releasing it cannot retract an already dispatched pulse. W = forward, A = positive yaw, S = reverse, D = negative yaw. Reverse and negative yaw are new unverified physical directions, tested offline only. The remote container checks fresh status and battery, command endpoint counts, stationary wheels and no reported faults. Its conservative observed battery window (48–50 V, 30–100%) is an experimental gate, not a manufacturer rating. It sends one fixed 0.03 m/s or 0.03 rad/s request, targets a nominal 100 ms interval before requesting zero five times, and reports wheel feedback. The desktop must already have SSH host keys and existing Docker permissions; no sudo configuration is changed.
+
+The same test can be run on the robot in `ros2runtime`, after sourcing ROS Foxy and the workspace and setting `ROS_DOMAIN_ID=42`: `python3 bench_pulse.py /your_namespace forward`. Type `GO` only when ready. A zero request, a desktop disconnect or REST_REPORTED is not a safety guarantee. The controller watchdog remains unverified; do not use this tool on the floor or with people near moving parts. Do not retry if the outcome is uncertain; verify physical rest and follow the approved stop procedure.
+
+The manual shell experiments on 18 Dec 2026 confirmed a 0.03 rad/s pulse, wheel feedback and zero return. A subsequent 0.03 m/s pulse produced visibly slight wheel movement; full feedback for that second test was not supplied. The new GUI and automated runner have not been tested on the physical robot.
+
+### Held WASD / virtual joystick (restrained bench only)
+
+Choose `held` in Bench pulse, confirm the fixture and prepare. After READY, hold a fresh W/A/S/D key (no Space) or hold the mouse button on the circular pad and move away from center. Cardinal direction only: W forward, A positive yaw, S reverse, D negative yaw. Center/dead zone, leaving the pad, changing direction, key/mouse release, Escape, lost focus or an unresponsive GUI stops renewing the request. Each new preparation permits one bounded stream with a nominal maximum of **1 second**, using the same fixed 0.03 m/s or 0.03 rad/s request. The robot issues sequential challenges and expects one matching response while the UI still holds input; no automatic reconnect or restart. The nominal response deadline is 120 ms, and the GUI input freshness limit is 150 ms. The local process sends five zero requests on exit; scheduling, DDS delivery, loss of process/power, and MCU behavior can prevent timely physical stopping. This is not a safety-rated watchdog or an approved enabling device. Use only in the independently restrained test stand with verified safeguards and an operator at the hardware E-stop. This separate diagnostic mode remains time-bounded. The integrated held-mode GUI and robot-side stream are tested offline only.
+
+## Robot feedback synchronization (read-only digital shadow)
+
+Connect ROS 2 from the main window (use the same host and namespace as the bench session). The map selector offers **Simulation**, **Robot shadow** and **Reported map pose**. Robot shadow integrates reported `fused_v` and `fused_w` between consecutive source samples, starting from a user-resettable origin. The bridge targets 10 Hz for RobotStatus and 2 Hz for other topics; actual cadence depends on DDS, serialization and SSH. It sends robot-side monotonic receive timestamps and per-topic emission sequence numbers. Gaps, missing values and reconnects are not interpolated; the picture freezes without current feedback. Relative position is an estimate, not the physical chassis position (particularly on a test stand), and is not feedback into the simulated driver or motion commands. Reported map pose uses `agv_x/y/h` only with fresh telemetry and `localizer_normal == true`. The raw wheel speeds are displayed independently; no assumed wheelbase or encoder unit conversion. The freshness indication is approximate because SSH network transit time is not measured. The visualization is not a safety indicator.
+
+### Main virtual joystick — Real bench
+
+First click **Connect ROS 2** and wait for status feedback, then choose **Real bench** (the default remains Simulation), confirm the fixture/guards/E-stop, and click **Prepare real robot**. The app opens a separate held-mode command channel on the existing authenticated SSH transport without requesting the password again. Both control windows require the same connected target. No credential is retained after SSH login. After READY, hold a fresh W/A/S/D key or drag the main circular pad. No Space is required. The simulation's sliders do not set physical speed; they are disabled in Real bench. The main Windows joystick uses a continuously renewed stream with no fixed one-second maximum; it retains the fixed 0.03 request, robot-side 120 ms challenge deadline, 150 ms local input freshness limit, preflight checks and zero requests. The Windows physical button or key state is checked before motion and during renewal, independently of Tk release events. Other platforms retain the bounded diagnostic mode only. Release, neutral or direction change stops the old request. After a timely explicit release acknowledged by the robot, a zero exit and confirmed rest, the app performs a fresh preflight on the same SSH transport. A fresh WASD key pressed during the ordinary stop/recheck can request the next direction, but it must remain physically held, with GUI focus, fresh local input, no other held direction and a successful rest/preflight result. This transition expires after five seconds, and a released key is never replayed. Otherwise wait for READY and press a direction again. Mouse direction changes still require a new drag. Lease expiry, loss of focus, Escape, Stop or an error require manual preparation. The separate Bench pulse window must be closed before preparing in the main window, and vice versa. Real and simulation paths are mutually exclusive. ROS observer loss also drops the main-pad hold. The digital shadow uses reported velocity feedback, not requested joystick speed. This continuous integration is tested offline only; it is not a safety-rated controller. Independent fixture/guards and the hardware E-stop must remain in service. No automatic motion restart after release or fault.
+
+The main GUI uses fixed panel widths, cached drawing for unchanged pad/map geometry, and a 10 Hz visual redraw limit separate from the input heartbeat. Read-only telemetry and control use separate SSH channels on one authenticated transport; a disconnected reader prevents new motion sessions.
+
+If a real session exits with an error, the Motor lab shows the latest control log first. Use **Copy control log** to retrieve the stored diagnostic messages. An error is not automatically rearmed; investigate the cause and verify rest before starting a new session.
+
+
+### Real tray commissioning
+Select **Real tray** rather than Real bench, verify the unloaded tray and
+fixture/guards/E-stop, then prepare and hold Q (CCW) or E (CW). This is
+one fixed low-speed 50 ms timeout jog frame per preparation, not continuous
+tray control. The existing screen publisher is left intact. The probe checks
+the observed OEM endpoint identities, stationary chassis/lift, fresh telemetry
+and no preflight tray messages; it cannot provide exclusive source arbitration
+on Foxy. Do not use the touchscreen or another controller concurrently.
+The 50 ms timeout is documented in the installed TrayJogTurn schema, not
+independently verified. After the frame the probe observes the reported angle
+and rest; hardware E-stop remains independent. Real lift commissioning is described separately below. No changes were made to chassis control.
+
+
+For the tray commissioning guard only, the measured wheel-speed diagnostic
+band is 0.0031 in firmware-reported units, based on previously observed
+idle samples near 0.003. The wheel command and lift limits remain 0.001,
+and idle motion state / no chassis command publisher are still required.
+This is not an OEM safety threshold. Rejected feedback now identifies
+the offending field, measured value and limit.
+
+Tray preflight additionally requires distinct fresh height samples over at least
+one second, with no departure from the initial reported height greater than
+0.0005 in the reported units through confirmation and the rest observation.
+This supplementary diagnostic restriction is not an OEM safety threshold.
+The lift speed and command limits are unchanged: investigate any refusal using
+a read-only status capture before changing thresholds.
+
+In Simulation, holding Up/Down moves a synthetic local lift model between
+0 and 100% (not physical travel or a KUKA speed specification). Opposing
+inputs cancel. No lift request is sent over SSH or ROS 2. In Real tray,
+lift arrows remain locked; Real lift is a separate full-cycle commissioning mode.
+The Motor lab additionally displays reported lift command, current, and
+limit feedback; these are diagnostics, not safety-rated indications.
+
+
+### Real lift — supervised single full cycle
+This separate commissioning mode uses the native screen's observed
+`load_tray` service, with its configured default travel and observed
+operating mode / PLC case. A fresh reported heading is used to request no
+heading change. Actual controller behavior has not been tested with this client.
+Select Real lift only on an unloaded, approved test bench, with local
+operator, clear lift area, and accessible independently verified hardware
+E-stop. Do not use any other controller concurrently. Prepare, then hold
+Up or Down until one request is dispatched. Each preparation dispatches at
+most one full-cycle task. The driver monitors the service response, task
+identity, reported position and rest; it does not reserve the robot or
+provide exclusive arbitration. The app ID is selected distinct from the
+current and previous reported IDs; firmware acceptance is unverified.
+The task can continue after input release, GUI close, SSH loss or a software
+error. There is NO software cancellation implemented for this mode, and
+the observation deadline is NOT a motion timeout. Verify completion locally;
+use the local hardware E-stop if needed. No automatic retry or rearming.
+The original lift rest-speed limit remains 0.001 reported units.

@@ -21,6 +21,11 @@ class ROSTelemetryTests(unittest.TestCase):
                      self.sample(sample_age=float("nan")), self.sample(topic=[])):
             self.assertIsNone(parse_line(item))
 
+    def test_robot_sample_clock_and_sequence(self):
+        self.assertEqual(parse_line(self.sample(sample_time=123.4,sequence=1))["sequence"],1)
+        for item in (self.sample(sample_time=123.4),self.sample(sample_time=-1,sequence=1),self.sample(sample_time=123.4,sequence=0),self.sample(sample_time=123.4,sequence=True)):
+            self.assertIsNone(parse_line(item))
+
     def test_freshness_and_unknown(self):
         data = {"status": ({"mode": 2, "localizer_normal": False, "fused_v": 0.0}, 10)}
         result = summary(data, 20, display)
