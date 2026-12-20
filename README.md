@@ -14,7 +14,7 @@ py -m venv .venv
 .\.venv\Scripts\python.exe kuka_joystick.py
 ```
 
-Enter the broker address and numeric robot serial number. Optional MQTT credentials can be entered in memory; do not commit credentials. The connection uses TCP port 1883 and MQTT 3.1.1. Use only a trusted, authorized local network.
+Broker address and numeric robot serial number can be prefilled from .env (see below). Optional MQTT credentials can be entered in memory; do not commit credentials. The connection uses TCP port 1883 and MQTT 3.1.1. Use only a trusted, authorized local network.
 
 - Hold Space and use WASD, or drag the virtual joystick.
 - Release the mouse or Space to center input.
@@ -24,6 +24,34 @@ Enter the broker address and numeric robot serial number. Optional MQTT credenti
 - The **VDA JSON** tab exposes the complete latest parsed object for each selected topic; **Copy JSON** copies it without dropping vendor-specific fields.
 - Retained messages are labeled separately. State older than 75 seconds and visualization older than 5 seconds are marked stale based on receipt time or source timestamp. These display-only thresholds are configurable in the source; they are not safety timeouts. Connection is a last-reported event, not an independent heartbeat. The local PC must have an accurate clock for source timestamp checks.
 - No motion message is sent. Simulated trajectory and reported robot position are separate.
+
+### Optional local connection configuration
+
+Copy the tracked template to an ignored local file beside the application:
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+```
+
+Set your robot host, ID (numeric VDA serial), SSH user, ROS namespace and
+SSH password in that file. Keep the actual password out of Git and chat.
+The app reads the address fields at startup, and rereads the password when
+you click **Connect ROS 2**. The saved password is used only for the matching
+configured SSH host, user and namespace. Editing a target in the GUI requests
+a fresh password instead. Remove/comment out KUKA_SSH_PASSWORD to keep the
+password prompt; an explicitly empty value uses existing SSH keys/agent.
+Use single quotes around a password with spaces or # characters. Values are
+not expanded as shell expressions. OS environment variables with the same
+names override .env, but a target change does not redirect a file-stored
+password. KUKA_MQTT_HOST is optional and defaults to robot host.
+MQTT credentials are still entered manually.
+
+The .env file contains plaintext secrets. Restrict its file permissions
+and avoid syncing it to shared/cloud-synced folders; prefer SSH keys when
+available. No credentials are written by this application. The existing
+SSH host-key policy is unchanged. No connection or motion is started
+automatically on launch.
 
 ### Capture a real state message
 
@@ -55,7 +83,7 @@ The executable source is sent through SSH; no robot configuration or persistent 
    - SSH: `kuka@192.168.1.208`
    - Domain: `42`
    - Namespace: `/nsid_9c_04_b6_38_05_87`
-4. Click **Connect ROS 2**. Enter the SSH password, or leave it blank if your existing SSH key/agent is configured. The password is not saved. MQTT and ROS can be connected independently.
+4. Click **Connect ROS 2**. The app uses the configured local .env password for the matching target, or prompts if none is configured. An empty configured password selects the existing SSH key/agent. MQTT and ROS can be connected independently.
 5. The **ROS 2 state** tab shows reported mode, readiness, diagnostic safety flags, position, velocity, controller status, localization, battery fields and application status. **ROS 2 JSON** shows the full received message for each topic; copy it to troubleshoot vendor-specific schemas.
 
 Subscribed ROS topics: `status`, `base_control_status`, `battery`, `localizer_pose`, `app_running_status`. The bridge uses best-effort/volatile subscriptions and sends new samples up to twice per second. It expires on SSH input closure or loss of the client heartbeat (12 seconds). Data age is based on callback receipt and local reception; source sensor timestamps are not independently validated. Stale data is marked and the cache is cleared on disconnect. The diagnostic flags are not safety-rated. Coordinates may be invalid while localization is false. Battery fields are displayed with firmware-native names until their schema is confirmed.
@@ -138,7 +166,7 @@ Connect ROS 2 from the main window (use the same host and namespace as the bench
 
 ### Main virtual joystick — Real bench
 
-First click **Connect ROS 2** and wait for status feedback, then choose **Real bench** (the default remains Simulation), confirm the fixture/guards/E-stop, and click **Prepare real robot**. The app opens a separate held-mode command channel on the existing authenticated SSH transport without requesting the password again. Both control windows require the same connected target. No credential is retained after SSH login. After READY, hold a fresh W/A/S/D key or drag the main circular pad. No Space is required. Simulation sliders never set physical speed; they are hidden in Real bench. Motion settings provides separate bench-only chassis requests (0.01–0.03 m/s and 0.01–0.03 rad/s) and adjustable local simulation acceleration. Changes require an idle control channel and fresh preparation. The main Windows joystick uses a continuously renewed stream with no fixed one-second maximum; it retains the 0.03 request ceiling, robot-side 120 ms challenge deadline, 150 ms local input freshness limit, preflight checks and zero requests. The Windows physical button or key state is checked before motion and during renewal, independently of Tk release events. Other platforms retain the bounded diagnostic mode only. Release, neutral or direction change stops the old request. After a timely explicit release acknowledged by the robot, a zero exit and confirmed rest, the app performs a fresh preflight on the same SSH transport. A fresh WASD key pressed during the ordinary stop/recheck can request the next direction, but it must remain physically held, with GUI focus, fresh local input, no other held direction and a successful rest/preflight result. This transition expires after five seconds, and a released key is never replayed. Otherwise wait for READY and press a direction again. Mouse direction changes still require a new drag. Lease expiry, loss of focus, Escape, Stop or an error require manual preparation. The separate Bench pulse window must be closed before preparing in the main window, and vice versa. Real and simulation paths are mutually exclusive. ROS observer loss also drops the main-pad hold. The digital shadow uses reported velocity feedback, not requested joystick speed. This continuous integration is tested offline only; it is not a safety-rated controller. Independent fixture/guards and the hardware E-stop must remain in service. No automatic motion restart after release or fault.
+First click **Connect ROS 2** and wait for status feedback, then choose **Real bench** (the default remains Simulation), confirm the fixture/guards/E-stop, and click **Prepare real robot**. The app opens a separate held-mode command channel on the existing authenticated SSH transport without requesting the password again. Both control windows require the same connected target. The SSH reader clears its transient password after login; a manually configured local .env remains on disk. After READY, hold a fresh W/A/S/D key or drag the main circular pad. No Space is required. Simulation sliders never set physical speed; they are hidden in Real bench. Motion settings provides separate bench-only chassis requests (0.01–0.03 m/s and 0.01–0.03 rad/s) and adjustable local simulation acceleration. Changes require an idle control channel and fresh preparation. The main Windows joystick uses a continuously renewed stream with no fixed one-second maximum; it retains the 0.03 request ceiling, robot-side 120 ms challenge deadline, 150 ms local input freshness limit, preflight checks and zero requests. The Windows physical button or key state is checked before motion and during renewal, independently of Tk release events. Other platforms retain the bounded diagnostic mode only. Release, neutral or direction change stops the old request. After a timely explicit release acknowledged by the robot, a zero exit and confirmed rest, the app performs a fresh preflight on the same SSH transport. A fresh WASD key pressed during the ordinary stop/recheck can request the next direction, but it must remain physically held, with GUI focus, fresh local input, no other held direction and a successful rest/preflight result. This transition expires after five seconds, and a released key is never replayed. Otherwise wait for READY and press a direction again. Mouse direction changes still require a new drag. Lease expiry, loss of focus, Escape, Stop or an error require manual preparation. The separate Bench pulse window must be closed before preparing in the main window, and vice versa. Real and simulation paths are mutually exclusive. ROS observer loss also drops the main-pad hold. The digital shadow uses reported velocity feedback, not requested joystick speed. This continuous integration is tested offline only; it is not a safety-rated controller. Independent fixture/guards and the hardware E-stop must remain in service. No automatic motion restart after release or fault.
 
 The main GUI uses fixed panel widths, cached drawing for unchanged pad/map geometry, and a 10 Hz visual redraw limit separate from the input heartbeat. Read-only telemetry and control use separate SSH channels on one authenticated transport; a disconnected reader prevents new motion sessions.
 

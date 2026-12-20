@@ -11,7 +11,8 @@ from bench_desktop import BenchDialog, pad_key
 from main_bench import MainBenchSession, COMBINED_KEYS, axis_mode, combined_completed
 from robot_shadow import MotionShadow
 from focus_guard import safe_focus_get, physical_hold, physical_hold_state, continuous_supported
-from ros_telemetry import SSHReader, DEFAULT_NS, TOPICS as ROS_TOPICS, summary as ros_summary
+from ros_telemetry import SSHReader, TOPICS as ROS_TOPICS, summary as ros_summary
+from connection_settings import ConnectionSettings, load_connection_settings
 from datetime import datetime, timezone
 
 NS = "uagv/v2/kuka/"
@@ -160,10 +161,16 @@ class App:
         self._pad_key=None
         self._map_key=None
         self.last_visual=-1.
-        self.ros_status = tk.StringVar(value="ROS 2 disconnected")
-        self.ssh_host = tk.StringVar(value="192.168.1.208")
-        self.ssh_user = tk.StringVar(value="kuka")
-        self.ros_ns = tk.StringVar(value=DEFAULT_NS)
+        config_error = None
+        try:
+            settings = load_connection_settings()
+        except RuntimeError as exc:
+            settings = ConnectionSettings()
+            config_error = str(exc)
+        self.ros_status = tk.StringVar(value=config_error or "ROS 2 disconnected")
+        self.ssh_host = tk.StringVar(value=settings.robot_host)
+        self.ssh_user = tk.StringVar(value=settings.ssh_user)
+        self.ros_ns = tk.StringVar(value=settings.ros_namespace)
         self.keys = set()
         self.drag = False
         self.xy = (0., 0.)
@@ -177,8 +184,9 @@ class App:
         self.max_v = tk.DoubleVar(value=.2)
         self.max_w = tk.DoubleVar(value=.5)
         self.status = tk.StringVar(value="Disconnected")
-        self.host = tk.StringVar(value="192.168.1.208")
-        self.serial = tk.StringVar(value="1591131")
+        self.host = tk.StringVar(value=settings.mqtt_host)
+        self.serial = tk.StringVar(value=settings.robot_id)
+        del settings
         self.user = tk.StringVar()
         self.password = tk.StringVar()
         top = tk.Frame(root,bg=self.bg)
@@ -342,9 +350,15 @@ class App:
         if not host or not user or not ns:
             self.ros_status.set("Enter SSH host, user and ROS namespace")
             return
-        password=simpledialog.askstring("Robot SSH", "SSH password (blank for existing key / agent):",show="*",parent=self.root)
-        if password is None:
+        try:
+            password=load_connection_settings().password_for(host,user,ns)
+        except RuntimeError as exc:
+            self.ros_status.set(str(exc))
             return
+        if password is None:
+            password=simpledialog.askstring("Robot SSH", "SSH password (blank for existing key / agent):",show="*",parent=self.root)
+            if password is None:
+                return
         self.start_ros_reader(host,user,ns,password)
 
     def start_ros_reader(self,host,user,ns,password):
