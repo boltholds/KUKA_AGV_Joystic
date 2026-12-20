@@ -216,11 +216,11 @@ class MainBenchSessionTests(unittest.TestCase):
             self.assertFalse(s.start(reader))
 
 class MainPadRouteTests(unittest.TestCase):
-    def test_simulation_mouse_does_not_dispatch(self):
+    def test_non_real_mode_does_not_dispatch(self):
         app=SimpleNamespace(real_mode=lambda:False,drag=True,xy=None,real_session=Mock())
         App.move(app,SimpleNamespace(x=135,y=40))
         app.real_session.begin.assert_not_called()
-        self.assertGreater(app.xy[1],0)
+        self.assertIsNone(app.xy)
 
     def test_real_pad_routes_to_prepared_session(self):
         session=Mock(active_key=None); session.ready.return_value=True
