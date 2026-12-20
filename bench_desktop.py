@@ -7,17 +7,21 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 from ros_telemetry import _remote_python
 from focus_guard import safe_focus_get
-from bench_pulse import MODES, STREAM_MODES, KEY_DIRECTIONS, TRAY_KEYS, LIFT_KEYS, CONFIRM_SECONDS
+from bench_pulse import MODES, STREAM_MODES, KEY_DIRECTIONS, TRAY_KEYS, LIFT_KEYS, CONFIRM_SECONDS, BENCH_SPEEDS, validate_bench_speeds
 
 
-def command(namespace, direction):
+def command(namespace, direction, speeds=BENCH_SPEEDS):
+    speeds = validate_bench_speeds(speeds)
     if direction not in MODES:
         raise ValueError('invalid direction')
     source = Path(__file__).with_name('bench_pulse.py').read_text(encoding='utf-8')
-    return _remote_python(namespace, source, (direction,))
+    if direction not in ('continuous', 'combined_chassis') and speeds != BENCH_SPEEDS:
+        raise ValueError('Custom speeds require main chassis control')
+    args = (direction,) if speeds == BENCH_SPEEDS else (direction, *map(str, speeds))
+    return _remote_python(namespace, source, args)
 
 
-def worker(reader, direction, events, go, cancel, intent, held):
+def worker(reader, direction, events, go, cancel, intent, held, speeds=BENCH_SPEEDS):
     channel = None
     try:
         if cancel.is_set():
@@ -25,7 +29,7 @@ def worker(reader, direction, events, go, cancel, intent, held):
         channel = reader.open_control_channel()
         namespace = reader.namespace
         channel.settimeout(2)
-        channel.exec_command(command(namespace, direction))
+        channel.exec_command(command(namespace, direction, speeds))
         deadline = time.monotonic()+50
         buf = b''
         ready = sent = False

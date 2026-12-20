@@ -167,7 +167,7 @@ class App:
         self.keys = set()
         self.drag = False
         self.xy = (0., 0.)
-        self.motor = MotorController()
+        self.motor = MotorController(max_v=2.0)
         self.motor_worker = SimulationWorker(self.motor)
         self.motor_worker.start()
         self.driver_sim = JoystickSimulation(self.motor.max_v, self.motor.max_w)
@@ -227,7 +227,7 @@ class App:
         ttk.Button(left,text="Clear input (not hardware stop)",command=self.clear_input).pack(pady=(5,0))
         self.sim_scales=[]
         self.sim_settings=tk.Frame(left,bg=self.panel); self.sim_settings.pack(fill="x")
-        for name,var,minv,maxv in (("Sim linear (m/s)",self.max_v,.05,.3),("Sim angular (rad/s)",self.max_w,.1,.8)):
+        for name,var,minv,maxv in (("Sim linear (m/s)",self.max_v,.05,2.0),("Sim angular (rad/s)",self.max_w,.1,.8)):
             self.label(self.sim_settings,name,self.panel,10).pack()
             scale_widget=tk.Scale(self.sim_settings,from_=minv,to=maxv,resolution=.05,orient="horizontal",variable=var,bg=self.panel,fg=self.fg,highlightthickness=0,length=200)
             scale_widget.pack(); self.sim_scales.append(scale_widget)
@@ -235,6 +235,7 @@ class App:
         view_bar=tk.Frame(right,bg=self.panel); view_bar.pack(fill="x",padx=10,pady=(10,4))
         ttk.Combobox(view_bar,textvariable=self.view_mode,values=("Simulation","Robot shadow","Reported map pose"),state="readonly",width=21).pack(side="left")
         ttk.Button(view_bar,text="Reset shadow",command=self.shadow.reset).pack(side="right")
+        ttk.Button(view_bar,text="Motion settings…",command=self.motion_settings).pack(side="right",padx=8)
         tk.Label(right,textvariable=self.shadow_status,bg=self.panel,fg=self.accent,anchor="w",justify="left",width=45,height=2,wraplength=0).pack(fill="x",padx=10)
         self.map = tk.Canvas(right,width=410,height=225,bg="#111e29",highlightthickness=0)
         self.map.pack(fill="both",expand=True,padx=10,pady=5)
@@ -370,6 +371,57 @@ class App:
         self.ros_messages.clear()
         self.shadow.disconnect()
         self.ros_status.set("ROS 2 disconnected")
+
+    def motion_settings(self):
+        # No setting changes can be sent while a physical control channel exists.
+        if self.real_session.busy or (self.bench_dialog and self.bench_dialog.window.winfo_exists()):
+            messagebox.showinfo("Motion settings", "End the remote session and close Bench pulse first.", parent=self.root)
+            return
+        self.clear_input()
+        self.real_verified.set(False)
+        self.real_status.set("Not prepared — no hardware commands")
+        window = tk.Toplevel(self.root)
+        window.title("Motion settings")
+        window.transient(self.root)
+        window.resizable(False, False)
+        window.grab_set()
+        body = ttk.Frame(window, padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Local simulation", font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
+        values = []
+        def slider(label, initial, low, high, step):
+            var = tk.DoubleVar(window, value=initial)
+            ttk.Label(body, text=label).pack(anchor="w")
+            tk.Scale(body, from_=low, to=high, resolution=step, orient="horizontal",
+                     length=300, variable=var).pack(fill="x")
+            values.append(var)
+        slider("Linear velocity (m/s)", self.max_v.get(), .05, 2., .05)
+        slider("Angular velocity (rad/s)", self.max_w.get(), .1, .8, .05)
+        slider("Linear acceleration (m/s²)", self.motor.acceleration, .05, 1.5, .05)
+        slider("Angular acceleration (rad/s²)", self.motor.angular_acceleration, .1, 2., .05)
+        ttk.Separator(body).pack(fill="x", pady=8)
+        ttk.Label(body, text="Real chassis — restrained bench", font=("TkDefaultFont", 11, "bold")).pack(anchor="w")
+        v, w = self.real_session.speeds
+        slider("Linear request (m/s)", v, .01, .03, .005)
+        slider("Angular request (rad/s)", w, .01, .03, .005)
+        ttk.Label(body, text="Real acceleration fixed: 0.5 m/s² (drive), 0.4 rad/s² (turn).\n"
+                  "Existing zero requests, tray and lift profiles unchanged.\n"
+                  "Requires fresh preparation; higher speeds are simulation only.",
+                  justify="left", wraplength=350).pack(anchor="w", pady=4)
+        def apply():
+            if self.real_session.busy:
+                messagebox.showerror("Motion settings", "Remote session is active.", parent=window)
+                return
+            sv, sw, sa, swa, rv, rw = (var.get() for var in values)
+            self.real_session.configure_speeds(rv, rw)
+            self.motor.configure_ramp(sa, swa)
+            self.max_v.set(sv)
+            self.max_w.set(sw)
+            window.destroy()
+        buttons = ttk.Frame(body)
+        buttons.pack(fill="x", pady=(8,0))
+        ttk.Button(buttons, text="Apply", command=apply).pack(side="right")
+        ttk.Button(buttons, text="Cancel", command=window.destroy).pack(side="right", padx=8)
 
     def real_mode(self):
         return self.control_mode.get() in ("Real all","Real bench","Real tray","Real lift")
@@ -677,7 +729,8 @@ class App:
             f"State: {frame.state}",
             f"Requested v={frame.target_v:+.3f} m/s  w={frame.target_w:+.3f} rad/s",
             f"Output    v={frame.v:+.3f} m/s  w={frame.w:+.3f} rad/s",
-            f"Limits: {self.motor.max_v:.2f} m/s, {self.motor.max_w:.2f} rad/s",
+            f"Selected simulation limits: {self.max_v.get():.2f} m/s, {self.max_w.get():.2f} rad/s",
+            f"Real chassis profile: {self.real_session.speeds[0]:.3f} m/s, {self.real_session.speeds[1]:.3f} rad/s (bench only)",
             f"Ramp: {self.motor.acceleration:.2f} m/s², {self.motor.angular_acceleration:.2f} rad/s²",
             f"Input watchdog: {self.motor.timeout*1000:.0f} ms (simulation only)",
             f"Local lift model: {self.driver_sim.lift_fraction*100:.0f}% (synthetic travel; ↑/↓)",

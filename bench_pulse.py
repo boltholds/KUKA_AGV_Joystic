@@ -11,6 +11,14 @@ PULSE_SECONDS = .1
 CONFIRM_SECONDS = 20
 DIRECTIONS = {'forward': (.03, 0.), 'turn': (0., .03),
               'reverse': (-.03, 0.), 'right': (0., -.03)}
+BENCH_SPEEDS = (.03, .03) # commissioning command ceilings, not rated speeds
+
+def validate_bench_speeds(speeds):
+    v, w = speeds
+    if not all(math.isfinite(x) and .01 <= x <= cap for x, cap in zip((v, w), BENCH_SPEEDS)):
+        raise ValueError('Bench speeds must remain within 0.01–0.03 (m/s, rad/s)')
+    return v, w
+
 KEY_DIRECTIONS = {'W': 'forward', 'S': 'reverse', 'A': 'turn', 'D': 'right'}
 LIFT_KEYS = {'UP': 0, 'DOWN': 1}
 TRAY_KEYS = {'Q': 1, 'E': 0} # CCW / CW, per installed TrayJogTurn.msg
@@ -68,9 +76,12 @@ def permit(status, battery, status_age, battery_age, publishers, subscribers, id
     return None
 
 
-def message(cls, direction=None):
+def message(cls, direction=None, speeds=BENCH_SPEEDS):
+    v, w = validate_bench_speeds(speeds)
     m = cls()
-    m.max_vx, m.max_wx = DIRECTIONS[direction] if direction else (0., 0.)
+    dv, dw = DIRECTIONS[direction] if direction else (0., 0.)
+    m.max_vx = math.copysign(v, dv) if dv else 0.
+    m.max_wx = math.copysign(w, dw) if dw else 0.
     m.max_acc = .5 if direction in ('forward', 'reverse') else 1.5
     m.max_wx_acc = .4
     m.delay_ms = 100
@@ -525,7 +536,10 @@ def auxiliary_rest(s,reference=None):
     return None
 
 
-def run(namespace, direction):
+def run(namespace, direction, speeds=BENCH_SPEEDS):
+    speeds = validate_bench_speeds(speeds)
+    if direction not in ('continuous', 'combined_chassis') and speeds != BENCH_SPEEDS:
+        raise ValueError('Custom bench speeds apply only to main chassis control')
     if not re.fullmatch(r'/[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*', namespace) or direction not in MODES:
         raise ValueError('invalid namespace/direction')
     if os.environ.get('ROS_DOMAIN_ID') != '42':
@@ -610,13 +624,13 @@ def run(namespace, direction):
         sent = True
         if direction in STREAM_MODES:
             if direction in ('continuous','combined_chassis'):
-                outcome = held_loop(selected_direction, lambda d: pub.publish(message(RemoteControl,d)), spin, check, rclpy.ok, duration=None)
+                outcome = held_loop(selected_direction, lambda d: pub.publish(message(RemoteControl,d,speeds)), spin, check, rclpy.ok, duration=None)
             else:
-                outcome = held_loop(selected_direction, lambda d: pub.publish(message(RemoteControl,d)), spin, check, rclpy.ok)
+                outcome = held_loop(selected_direction, lambda d: pub.publish(message(RemoteControl,d,speeds)), spin, check, rclpy.ok)
         else:
             outcome = 'single pulse'
             deadline = time.monotonic()+PULSE_SECONDS
-            pub.publish(message(RemoteControl, selected_direction))
+            pub.publish(message(RemoteControl, selected_direction,speeds))
             while rclpy.ok() and time.monotonic() < deadline:
                 spin()
                 if check(idle=False):
@@ -658,10 +672,10 @@ def run(namespace, direction):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 5):
         raise SystemExit('usage: bench_pulse.py /namespace forward|turn|keyboard|held|continuous|combined_chassis|tray_pulse|tray_hold|lift_cycle')
     try:
-        raise SystemExit(run(sys.argv[1], sys.argv[2]))
+        raise SystemExit(run(sys.argv[1], sys.argv[2], tuple(map(float, sys.argv[3:])) if len(sys.argv)==5 else BENCH_SPEEDS))
     except Exception as exc:
         print('CONTROL_ERROR: '+str(exc), flush=True)
         raise

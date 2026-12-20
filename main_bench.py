@@ -7,7 +7,7 @@ import queue
 import threading
 import time
 from bench_desktop import worker, HeldInput
-from bench_pulse import KEY_DIRECTIONS, TRAY_KEYS, LIFT_KEYS
+from bench_pulse import KEY_DIRECTIONS, TRAY_KEYS, LIFT_KEYS, BENCH_SPEEDS, validate_bench_speeds
 
 SWITCH_WAIT = 5.0
 COMBINED_KEYS = tuple(KEY_DIRECTIONS)+tuple(TRAY_KEYS)+tuple(LIFT_KEYS)
@@ -50,6 +50,16 @@ class MainBenchSession:
         self.pending_until=0.
         self.rearming=False
         self.mode="continuous"
+        self._speeds=BENCH_SPEEDS
+
+    @property
+    def speeds(self):
+        return self._speeds
+
+    def configure_speeds(self, v, w):
+        if self.busy:
+            raise RuntimeError("Bench profile locked during remote session")
+        self._speeds=validate_bench_speeds((v,w))
 
     def start(self,reader, *, rearm=False, mode="continuous"):
         if mode not in ("continuous","combined_chassis","tray_pulse","tray_hold","lift_cycle") or (rearm and mode!="continuous"):
@@ -75,7 +85,7 @@ class MainBenchSession:
         self.release_reported=False
         self.exit_code=None
         self.status='Preparing — no motion sent'
-        threading.Thread(target=worker,args=(reader,mode,self.events,self.go,self.cancel,self.intent,self.held),daemon=True).start()
+        threading.Thread(target=worker,args=(reader,mode,self.events,self.go,self.cancel,self.intent,self.held,self._speeds if mode in ("continuous","combined_chassis") else BENCH_SPEEDS),daemon=True).start()
         return True
 
     def ready(self):

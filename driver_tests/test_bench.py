@@ -38,6 +38,21 @@ class BenchTests(unittest.TestCase):
             self.assertEqual((m.delay_ms,m.remoter_mode,m.remoter_angle),(100,0,0))
         with self.assertRaises(KeyError):
             message(SimpleNamespace,'fast')
+    def test_reduced_chassis_profile_preserves_direction_and_stop(self):
+        for direction, expected in [('forward',(.01,0.)),('reverse',(-.01,0.)),
+                                    ('turn',(0.,.02)),('right',(0.,-.02)),(None,(0.,0.))]:
+            m=message(SimpleNamespace,direction,(.01,.02))
+            original=message(SimpleNamespace,direction)
+            self.assertEqual((m.max_vx,m.max_wx),expected)
+            self.assertEqual((m.max_acc,m.max_wx_acc,m.delay_ms),
+                             (original.max_acc,original.max_wx_acc,original.delay_ms))
+        for invalid in ((0.,.02),(.031,.02),(.02,float('nan')), (.02,.04),(-.01,.02)):
+            with self.assertRaises(ValueError):
+                message(SimpleNamespace,'forward',invalid)
+        with self.assertRaises(ValueError):
+            command('/test','tray_hold',(.01,.02))
+        self.assertIn('0.01',command('/test','continuous',(.01,.02)))
+
     def test_tray_single_frame_native_timeout_and_directions(self):
         for key,direction in (('Q',1),('E',0)):
             m=tray_message(SimpleNamespace,key)

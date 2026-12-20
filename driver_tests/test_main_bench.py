@@ -191,6 +191,20 @@ class MainBenchSessionTests(unittest.TestCase):
         self.assertFalse(s.request_switch('W',True))
         self.assertEqual(s.intent.get_nowait(),'GO Q')
 
+    def test_profile_is_frozen_during_session_and_isolated_from_tray(self):
+        s=MainBenchSession()
+        s.configure_speeds(.01,.02)
+        reader=Mock(is_ready=Mock(return_value=True))
+        with patch('main_bench.threading.Thread') as thread:
+            self.assertTrue(s.start(reader))
+            self.assertEqual(thread.call_args.kwargs['args'][-1],(.01,.02))
+            with self.assertRaises(RuntimeError):
+                s.configure_speeds(.02,.03)
+        s.busy=False
+        with patch('main_bench.threading.Thread') as thread:
+            self.assertTrue(s.start(reader,mode='tray_hold'))
+            self.assertEqual(thread.call_args.kwargs['args'][-1],(.03,.03))
+
     def test_start_reuses_continuous_transport_only(self):
         s=MainBenchSession()
         with patch('main_bench.threading.Thread') as thread:

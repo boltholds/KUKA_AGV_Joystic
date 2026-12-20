@@ -62,6 +62,15 @@ class MotorController:
         self._closed = False
         self._emit(self._last_tick)
 
+    def configure_ramp(self, acceleration, angular_acceleration):
+        """Set local simulation ramp atomically, never a hardware parameter."""
+        if not all(math.isfinite(x) and x > 0 for x in (acceleration, angular_acceleration)):
+            raise ValueError("Simulation ramp must be positive and finite")
+        with self._lock:
+            if self._closed:
+                return
+            self.acceleration, self.angular_acceleration = acceleration, angular_acceleration
+
     def _emit(self, now):
         self._sequence += 1
         self._sink.publish(SimCommand(

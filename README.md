@@ -77,8 +77,8 @@ disconnected. No vendor command fields are guessed.
   stop for 250 ms, the simulated output is set to zero; input must be released before
   it can become active again. This is a desktop simulation watchdog, not a safety-rated
   or real-time controller. Operating-system scheduling can delay it.
-- Simulation limits: 0.30 m/s linear, 0.80 rad/s angular, 0.40 m/s² linear ramp and
-  1.20 rad/s² angular ramp. These are illustrative values for the virtual model only,
+- Simulation ceiling: 2.00 m/s linear, 0.80 rad/s angular. Default selected velocities remain 0.20 m/s and 0.50 rad/s; default ramps are 0.40 m/s² and
+  1.20 rad/s². These are illustrative values for the virtual model only,
   not verified settings for physical motion. Release/watchdog stop immediately in the
   model and does not simulate physical braking distance.
 - Open **Motor lab** to compare requested and limited simulated velocities, inspect the
@@ -138,7 +138,7 @@ Connect ROS 2 from the main window (use the same host and namespace as the bench
 
 ### Main virtual joystick — Real bench
 
-First click **Connect ROS 2** and wait for status feedback, then choose **Real bench** (the default remains Simulation), confirm the fixture/guards/E-stop, and click **Prepare real robot**. The app opens a separate held-mode command channel on the existing authenticated SSH transport without requesting the password again. Both control windows require the same connected target. No credential is retained after SSH login. After READY, hold a fresh W/A/S/D key or drag the main circular pad. No Space is required. The simulation's sliders do not set physical speed; they are disabled in Real bench. The main Windows joystick uses a continuously renewed stream with no fixed one-second maximum; it retains the fixed 0.03 request, robot-side 120 ms challenge deadline, 150 ms local input freshness limit, preflight checks and zero requests. The Windows physical button or key state is checked before motion and during renewal, independently of Tk release events. Other platforms retain the bounded diagnostic mode only. Release, neutral or direction change stops the old request. After a timely explicit release acknowledged by the robot, a zero exit and confirmed rest, the app performs a fresh preflight on the same SSH transport. A fresh WASD key pressed during the ordinary stop/recheck can request the next direction, but it must remain physically held, with GUI focus, fresh local input, no other held direction and a successful rest/preflight result. This transition expires after five seconds, and a released key is never replayed. Otherwise wait for READY and press a direction again. Mouse direction changes still require a new drag. Lease expiry, loss of focus, Escape, Stop or an error require manual preparation. The separate Bench pulse window must be closed before preparing in the main window, and vice versa. Real and simulation paths are mutually exclusive. ROS observer loss also drops the main-pad hold. The digital shadow uses reported velocity feedback, not requested joystick speed. This continuous integration is tested offline only; it is not a safety-rated controller. Independent fixture/guards and the hardware E-stop must remain in service. No automatic motion restart after release or fault.
+First click **Connect ROS 2** and wait for status feedback, then choose **Real bench** (the default remains Simulation), confirm the fixture/guards/E-stop, and click **Prepare real robot**. The app opens a separate held-mode command channel on the existing authenticated SSH transport without requesting the password again. Both control windows require the same connected target. No credential is retained after SSH login. After READY, hold a fresh W/A/S/D key or drag the main circular pad. No Space is required. Simulation sliders never set physical speed; they are hidden in Real bench. Motion settings provides separate bench-only chassis requests (0.01–0.03 m/s and 0.01–0.03 rad/s) and adjustable local simulation acceleration. Changes require an idle control channel and fresh preparation. The main Windows joystick uses a continuously renewed stream with no fixed one-second maximum; it retains the 0.03 request ceiling, robot-side 120 ms challenge deadline, 150 ms local input freshness limit, preflight checks and zero requests. The Windows physical button or key state is checked before motion and during renewal, independently of Tk release events. Other platforms retain the bounded diagnostic mode only. Release, neutral or direction change stops the old request. After a timely explicit release acknowledged by the robot, a zero exit and confirmed rest, the app performs a fresh preflight on the same SSH transport. A fresh WASD key pressed during the ordinary stop/recheck can request the next direction, but it must remain physically held, with GUI focus, fresh local input, no other held direction and a successful rest/preflight result. This transition expires after five seconds, and a released key is never replayed. Otherwise wait for READY and press a direction again. Mouse direction changes still require a new drag. Lease expiry, loss of focus, Escape, Stop or an error require manual preparation. The separate Bench pulse window must be closed before preparing in the main window, and vice versa. Real and simulation paths are mutually exclusive. ROS observer loss also drops the main-pad hold. The digital shadow uses reported velocity feedback, not requested joystick speed. This continuous integration is tested offline only; it is not a safety-rated controller. Independent fixture/guards and the hardware E-stop must remain in service. No automatic motion restart after release or fault.
 
 The main GUI uses fixed panel widths, cached drawing for unchanged pad/map geometry, and a 10 Hz visual redraw limit separate from the input heartbeat. Read-only telemetry and control use separate SSH channels on one authenticated transport; a disconnected reader prevents new motion sessions.
 
@@ -231,3 +231,16 @@ A lift request is a FULL CYCLE and can continue after release, app exit or
 SSH loss. No remote cancellation or safety stop is implemented. Stay at
 the approved stand, with local independently available hardware E-stop.
 Verify each result physically; do not use other controllers concurrently.
+
+### Motion settings
+
+Open **Motion settings…** above the trajectory. The dialog clears operator input
+and disarms real control before changes. Simulation speed (up to 2 m/s, purely
+illustrative), angular speed, linear ramp and angular ramp are independent of
+the real chassis. The original default settings are retained. The real chassis
+profile allows only reduced positive requests within 0.01–0.03 m/s and
+0.01–0.03 rad/s. A new prepared channel captures the profile; active channels
+cannot be retuned. The remote script validates the bounds independently. The
+separate diagnostic pulse, tray, lift, acceleration, zero requests and watchdog
+remain unchanged. These limits are commissioning values, not rated or
+safety-certified speeds. The new profile has not been validated on hardware.
