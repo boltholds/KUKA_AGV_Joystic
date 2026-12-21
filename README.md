@@ -80,8 +80,7 @@ the Navigation panel reports received frames and their age. **Map → Save NNG
 samples…** exports up to 10 latest complete messages (32 MiB total, maximum
 16 MiB per frame) to a local ZIP with a manifest. Diagnostics → NNG mapping
 shows counters and a hex prefix. Disconnect stops the subscriber and retains
-the last capture until a new connection or target change. No mapping commands
-are sent. The observed `protobuf/map_raw` envelope contains repeated XY float32
+the last capture until a new connection or target change. The NNG reader sends no mapping commands. The observed `protobuf/map_raw` envelope contains repeated XY float32
 records. Ten captured stationary frames decoded successfully (1016–2116
 points per frame). Navigation automatically shows the latest decoded point
 cloud when **SLAM preview** is checked; uncheck it for the original localized
@@ -119,6 +118,38 @@ Menu Map provides clear and JSON export of draft world coordinates. No
 point publication, ROS action, VDA order or navigation task is sent.
 A future integration must verify the live map source, frame, route planning
 and approved robot task interface separately.
+
+## Native mapping control
+
+Open **Navigation → Mapping…** (also Map → Mapping control). This separate
+modal panel uses the existing SSH session; the NNG preview remains receive-only.
+Enter the exact map name, app ID and map ID. The initial values
+`TechVill_Lab_01 / 1 / 1` are from the previously observed test session,
+not inferred from the current robot. Confirm or change them before commands.
+Use a new name for a new map and retain a backup of existing robot maps.
+
+- Refresh status calls `MappingModuleStatus` and displays raw status/progress.
+- Start Mapping sends OEM command 1 only when the module reports idle.
+- Stop Mapping sends OEM command 2 only when mapping reports active and the
+  app ID matches. For an existing session, confirm its original name/map ID
+  manually; status cannot verify those fields.
+- Generate Map sends OEM command 3 only after an accepted Stop for the same
+  identity/SSH session and fresh idle status. Start/Generate refuse a name
+  already present under /opt/robot/map. Unknown state or timeout does not retry.
+  If this firmware reports a different stopped state, inspect the raw status.
+- Save Map reads matching native files (PGM, YAML, XML, PNG, JSON) from
+  /opt/robot/map and saves a local ZIP (16 MiB maximum, no overwrite).
+  If an 8-bit P5 PGM exists, the panel shows its native raster without
+  registration to the robot's global coordinates.
+
+An accepted service response does not imply mapping/generation has finished;
+refresh status and verify files. The panel does not start automatic traversal,
+move the chassis, switch maps, modify configuration or dispatch tasks.
+Mapping can continue after closing the panel or disconnecting. Use the existing
+OEM approved supervised mapping workflow; the manual bench mode remains
+unchanged and is not a room-navigation mode. The live preview is the latest
+native mapper point frame and does not synthesize an accumulated occupancy map.
+Full native map generation/export still requires verification on the robot.
 
 ## Offline verification
 

@@ -12,6 +12,7 @@ from map_view import Viewport, MapState, OccupancyMap, AgvIcon, map_identifier
 from dashboard import Dashboard
 from nng_mapping import MappingReader, write_capture
 from mapping_preview import preview_ppm
+from mapping_panel import MappingDialog
 from focus_guard import safe_focus_get, physical_hold, physical_hold_state, continuous_supported
 from ros_telemetry import SSHReader, TOPICS as ROS_TOPICS, summary as ros_summary
 from connection_settings import ConnectionSettings, load_connection_settings
@@ -164,6 +165,8 @@ class App:
         self.last_nng_reader = None
         self.nng_status = tk.StringVar(value="NNG mapping: disconnected")
         self.bench_dialog = None
+        self.mapping_dialog = None
+        self.mapping_stopped = None
         self.real_session = MainBenchSession()
         self.combined_armed=False
         self.control_mode = tk.StringVar(value="Real bench")
@@ -201,6 +204,7 @@ class App:
         file_menu.add_command(label="Exit",command=self.close)
         menu.add_cascade(label="Application",menu=file_menu)
         map_menu=tk.Menu(menu,tearoff=False)
+        map_menu.add_command(label="Mapping control…",command=self.open_mapping)
         map_menu.add_command(label="Save NNG samples…",command=self.save_nng_samples)
         map_menu.add_separator()
         map_menu.add_command(label="Import occupancy map…",command=self.import_map)
@@ -257,6 +261,7 @@ class App:
         self.label(mapbar,"Navigation",self.panel,15).pack(side="left")
         ttk.Button(mapbar,text="−",width=3,command=lambda:self.zoom(.8)).pack(side="right")
         ttk.Button(mapbar,text="+",width=3,command=lambda:self.zoom(1.25)).pack(side="right")
+        ttk.Button(mapbar,text="Mapping…",command=self.open_mapping).pack(side="right",padx=4)
         ttk.Checkbutton(mapbar,text="SLAM preview",variable=self.preview_enabled,command=self.change_preview).pack(side="right",padx=8)
         self.map=tk.Canvas(center,bg="#111e29",highlightthickness=0,takefocus=True)
         self.map.pack(fill="both",expand=True,padx=10,pady=(0,8))
@@ -319,6 +324,10 @@ class App:
             self.root.clipboard_append(json.dumps(record[0],ensure_ascii=False,indent=2))
 
     def toggle_connection(self):
+        dialog=getattr(self,"mapping_dialog",None)
+        if dialog and dialog.window.winfo_exists():
+            self.ros_status.set("Close the Mapping window before changing the connection")
+            return
         if self.real_session.busy or (self.bench_dialog and self.bench_dialog.window.winfo_exists() and self.bench_dialog.busy):
             self.clear_input()
             self.ros_status.set("Wait for the remote session to finish before disconnecting")
@@ -493,6 +502,22 @@ class App:
                 Path(path).write_text(json.dumps({"map_id":self.map_state.map_id,"draft":True,"waypoints":[{"x":x,"y":y} for x,y in self.map_state.waypoints]},indent=2),encoding="utf-8")
             except OSError as exc: messagebox.showerror("Export",str(exc),parent=self.root)
 
+    def open_mapping(self):
+        dialog=self.mapping_dialog
+        if dialog and dialog.window.winfo_exists():
+            dialog.window.lift()
+            return
+        if self.real_session.busy or (self.bench_dialog and self.bench_dialog.window.winfo_exists()):
+            messagebox.showinfo("Mapping","Finish and close the manual bench session first.",parent=self.root)
+            return
+        reader=self.connected_reader()
+        if reader is None:
+            messagebox.showinfo("Mapping","Connect ROS 2 first.",parent=self.root)
+            return
+        self.clear_input()
+        self.real_verified.set(False)
+        self.mapping_dialog=MappingDialog(self,reader)
+
     def open_bench(self):
         if self.real_session.busy:
             self.real_status.set("Finish main-pad session before opening separate bench")
@@ -548,6 +573,7 @@ class App:
         self.ros_reader.start()
 
     def disconnect_ros(self):
+        self.mapping_stopped=None
         if self.real_session.busy or getattr(self,"combined_armed",False):
             self.clear_input()
         if self.bench_dialog and self.bench_dialog.window.winfo_exists() and self.bench_dialog.busy:
@@ -820,6 +846,10 @@ class App:
         self.messages.clear()
         self.status.set("Disconnected")
     def close(self):
+        if self.mapping_dialog and self.mapping_dialog.window.winfo_exists():
+            self.mapping_dialog.close()
+            if self.mapping_dialog.window.winfo_exists():
+                return
         if self.real_session.busy:
             self.clear_input()
             messagebox.showwarning("Real bench","Wait for the remote session to end. Use hardware E-stop if needed.",parent=self.root)
