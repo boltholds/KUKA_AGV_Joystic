@@ -11,6 +11,7 @@ from robot_shadow import MotionShadow
 from map_view import Viewport, MapState, OccupancyMap, AgvIcon, map_identifier
 from dashboard import Dashboard
 from nng_mapping import MappingReader, write_capture
+from mapping_preview import preview_ppm
 from focus_guard import safe_focus_get, physical_hold, physical_hold_state, continuous_supported
 from ros_telemetry import SSHReader, TOPICS as ROS_TOPICS, summary as ros_summary
 from connection_settings import ConnectionSettings, load_connection_settings
@@ -151,6 +152,10 @@ class App:
         self.agv_icon=AgvIcon()
         self.map_scale=100.
         self.view_snapshot=None
+        self.preview_enabled=tk.BooleanVar(value=True)
+        self.preview_visible=False
+        self.preview_scale=35.
+        self.preview_image=None
         self.diagnostics=None
         self.ros_events = queue.Queue(maxsize=256)
         self.ros_generation = 0
@@ -252,12 +257,14 @@ class App:
         self.label(mapbar,"Navigation",self.panel,15).pack(side="left")
         ttk.Button(mapbar,text="−",width=3,command=lambda:self.zoom(.8)).pack(side="right")
         ttk.Button(mapbar,text="+",width=3,command=lambda:self.zoom(1.25)).pack(side="right")
+        ttk.Checkbutton(mapbar,text="SLAM preview",variable=self.preview_enabled,command=self.change_preview).pack(side="right",padx=8)
         self.map=tk.Canvas(center,bg="#111e29",highlightthickness=0,takefocus=True)
         self.map.pack(fill="both",expand=True,padx=10,pady=(0,8))
         self.map.bind("<Button-1>",self.add_waypoint)
         self.map.bind("<MouseWheel>",lambda e:self.zoom(1.2 if e.delta>0 else 1/1.2))
         self.map_status=tk.StringVar(value="Waiting for localized robot pose")
-        self.label(center,"Click map to add local draft points · never dispatches a task",self.panel,10).pack(pady=(0,3))
+        self.map_hint=tk.StringVar(value="Click map to add local draft points · never dispatches a task")
+        tk.Label(center,textvariable=self.map_hint,bg=self.panel,fg=self.fg,font=("Segoe UI",10)).pack(pady=(0,3))
         tk.Label(center,textvariable=self.map_status,bg=self.panel,fg=self.accent,anchor="w",wraplength=500,height=2,justify="left").pack(fill="x",padx=12,pady=(0,9))
         tk.Label(center,textvariable=self.nng_status,bg=self.panel,fg=self.accent,anchor="w",height=2,wraplength=500,justify="left").pack(fill="x",padx=12,pady=(0,5))
         self.label(side,"Live telemetry",self.panel,15).pack(pady=(13,4))
@@ -351,7 +358,7 @@ class App:
         data = reader.status(now)
         age = "—" if data["age"] is None else f'{data["age"]:.1f}s'
         return (f'NNG mapping: {data["state"]} · {data["frames"]} frames · last {age}'
-                + " · raw format pending" if data["frames"] else
+                + f' · {data["decoded_frames"]} decoded' if data["frames"] else
                 f'NNG mapping: {data["state"]} · {data["endpoint"]}')
 
     def save_nng_samples(self):
@@ -433,8 +440,17 @@ class App:
             setattr(self,attr,self.text_view(tab))
         self.rendered.clear()
 
+    def change_preview(self):
+        self.clear_input()
+        self.real_verified.set(False)
+        self._map_key=None
+        self.view_snapshot=None
+
     def zoom(self, factor):
-        self.map_scale=min(500.,max(15.,self.map_scale*factor))
+        if self.preview_visible:
+            self.preview_scale=min(500.,max(15.,self.preview_scale*factor))
+        else:
+            self.map_scale=min(500.,max(15.,self.map_scale*factor))
         self._map_key=None
         self.view_snapshot=None
 
@@ -453,6 +469,9 @@ class App:
         self.map.focus_set()
         self.clear_input()
         self.real_verified.set(False)
+        if self.preview_visible:
+            self.map_status.set("SLAM preview only — draft points disabled in this frame")
+            return
         now=time.monotonic()
         pose=self.shadow.mapped_pose(now)
         map_id=map_identifier(self.ros_messages,now)
@@ -816,6 +835,39 @@ class App:
     def motor_summary(self,now):
         return "\n".join([self.real_session.status,*list(self.real_session.log)])
 
+    def draw_preview(self, record, now, width, height):
+        sequence, received, frame = record
+        stale = now - received > 3
+        self.preview_visible=True
+        self.view_snapshot=None
+        set_changed(self.map_hint,"Preview only · no waypoints or occupancy classification")
+        set_changed(self.map_status,("STALE — frozen" if stale else "Live mapper") +
+                    f" · {len(frame.points)} XY points · pose/frame provisional")
+        key=("nng",sequence,width,height,self.preview_scale,stale,id(self.nng_reader))
+        if key==self._map_key:
+            return
+        self._map_key=key
+        c=self.map
+        c.delete("all")
+        # Use the pose-shaped field as a provisional local display transform.
+        # Never combine with ROS global position or route drafts.
+        view=Viewport(frame.pose_hint,width,height,self.preview_scale)
+        raster_view=Viewport(frame.pose_hint,min(width,1600),min(height,1200),self.preview_scale)
+        self.preview_image=tk.PhotoImage(master=self.root,data=preview_ppm(frame.points,raster_view),format="PPM")
+        c.create_image(width/2,height/2,image=self.preview_image)
+        xmin,xmax,ymin,ymax=view.bounds()
+        spacing=.5 if self.preview_scale>=60 else 1.
+        for i in range(math.floor(xmin/spacing),math.ceil(xmax/spacing)+1):
+            c.create_line(*view.screen(i*spacing,ymin),*view.screen(i*spacing,ymax),fill="#253645")
+        for i in range(math.floor(ymin/spacing),math.ceil(ymax/spacing)+1):
+            c.create_line(*view.screen(xmin,i*spacing),*view.screen(xmax,i*spacing),fill="#253645")
+        # The icon marks the inferred preview origin/heading, not a verified pose.
+        self.agv_icon.draw(c,width/2,height/2,.8)
+        c.create_text(12,12,anchor="nw",fill="#f3b568",
+                      text="SLAM PREVIEW  ·  "+str(spacing)+" m grid")
+        c.create_text(12,height-12,anchor="sw",fill=self.fg,
+                      text="Mapper-local XY · provisional robot-up alignment")
+
     def draw_motion_view(self,now):
         c=self.map
         W,H=max(c.winfo_width(),10),max(c.winfo_height(),10)
@@ -823,6 +875,13 @@ class App:
         pose=self.shadow.mapped_pose(now)
         map_id=map_identifier(self.ros_messages,now)
         state.observe(pose,map_id)
+        preview=self.nng_reader.preview() if self.nng_reader is not None and self.preview_enabled.get() else None
+        if preview is not None:
+            self.draw_preview(preview,now,W,H)
+            return
+        self.preview_visible=False
+        self.preview_image=None
+        set_changed(self.map_hint,"Click map to add local draft points · never dispatches a task")
         display_pose=state.pose or (0.,0.,0.)
         view=Viewport(display_pose,W,H,self.map_scale)
         self.view_snapshot=view if state.live else None
@@ -979,7 +1038,7 @@ class App:
             if self.diagnostics and self.diagnostics.winfo_exists():
                 reader = self.last_nng_reader
                 self.replace_text(self.nng_text,json.dumps(reader.status(now),indent=2) +
-                                  "\n\nRaw frames only; map schema and coordinate frame not verified."
+                                  "\n\nXY preview decoded; pose semantics and map registration remain unverified."
                                   if reader else "No NNG mapping session.")
                 self.replace_text(self.motor_text,self.motor_summary(now))
                 self.replace_text(self.ros_text,ros_summary(self.ros_messages,now,display))

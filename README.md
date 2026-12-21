@@ -81,8 +81,16 @@ samples…** exports up to 10 latest complete messages (32 MiB total, maximum
 16 MiB per frame) to a local ZIP with a manifest. Diagnostics → NNG mapping
 shows counters and a hex prefix. Disconnect stops the subscriber and retains
 the last capture until a new connection or target change. No mapping commands
-are sent. The native payload format and map coordinate frame are not verified;
-raw messages do not affect the navigation canvas or draft routes.
+are sent. The observed `protobuf/map_raw` envelope contains repeated XY float32
+records. Ten captured stationary frames decoded successfully (1016–2116
+points per frame). Navigation automatically shows the latest decoded point
+cloud when **SLAM preview** is checked; uncheck it for the original localized
+map. The preview freezes when its last decoded frame is older than three
+seconds. Its center and orientation use the pose-shaped field provisionally;
+its moving-pose semantics, units and transformation into the global map
+still need verification. Points are sensor/map preview samples, not occupied
+cells or evidence of free space. Draft waypoint clicks are disabled in this
+view; no routes are dispatched and no map data is sent back to the robot.
 
 The SLAM layer is prepared for an occupancy-grid adapter. Use **Map → Import occupancy map**
 for a local JSON file with this schema (illustrative data only):

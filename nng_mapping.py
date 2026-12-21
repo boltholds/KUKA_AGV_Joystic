@@ -6,6 +6,7 @@ import re
 import threading
 import time
 import zipfile
+from mapping_preview import decode_preview
 
 PORT = 5573
 MAX_FRAME = 16 * 1024 * 1024
@@ -28,6 +29,8 @@ class MappingReader:
         self._last = None
         self._samples = deque()
         self._size = 0
+        self._preview = None
+        self._decoded = 0
 
     def start(self):
         self._thread.start()
@@ -43,11 +46,15 @@ class MappingReader:
     def _record(self, data):
         if len(data) > MAX_FRAME:
             return
+        decoded = decode_preview(data)
         with self._lock:
             self._count += 1
             self._total += len(data)
             self._last = time.monotonic()
             self._state = "Receiving"
+            if decoded is not None:
+                self._decoded += 1
+                self._preview = (self._count, self._last, decoded)
             while self._samples and (len(self._samples) >= MAX_SAMPLES or
                                      self._size + len(data) > MAX_CAPTURE):
                 self._size -= len(self._samples.popleft()[2])
@@ -90,8 +97,14 @@ class MappingReader:
                 "endpoint": self.address, "state": state, "frames": self._count,
                 "bytes": self._total, "age": age, "saved": len(self._samples),
                 "saved_bytes": self._size,
+                "decoded_frames": self._decoded,
+                "preview_points": len(self._preview[2].points) if self._preview else 0,
                 "prefix": self._samples[-1][2][:48].hex(" ") if self._samples else "",
             }
+
+    def preview(self):
+        with self._lock:
+            return self._preview
 
     def samples(self):
         with self._lock:
