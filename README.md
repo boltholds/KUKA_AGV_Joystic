@@ -73,8 +73,18 @@ or simulated movement is used. If localization or map ID becomes unavailable,
 the map freezes with an explicit label. On map/target changes, drafts and
 trajectory are cleared. Zoom with the buttons or mouse wheel.
 
-The SLAM layer is prepared for an occupancy-grid adapter. A live map source
-from this firmware is **not yet integrated**. Use **Map → Import occupancy map**
+The Connect button also starts a read-only NNG subscriber at
+`tcp://<Robot SSH host>:5573` (native mapping preview, no additional SSH login).
+Install the updated requirements first. While the native mapper is active,
+the Navigation panel reports received frames and their age. **Map → Save NNG
+samples…** exports up to 10 latest complete messages (32 MiB total, maximum
+16 MiB per frame) to a local ZIP with a manifest. Diagnostics → NNG mapping
+shows counters and a hex prefix. Disconnect stops the subscriber and retains
+the last capture until a new connection or target change. No mapping commands
+are sent. The native payload format and map coordinate frame are not verified;
+raw messages do not affect the navigation canvas or draft routes.
+
+The SLAM layer is prepared for an occupancy-grid adapter. Use **Map → Import occupancy map**
 for a local JSON file with this schema (illustrative data only):
 
 ```json

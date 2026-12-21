@@ -10,6 +10,7 @@ from main_bench import MainBenchSession, COMBINED_KEYS, axis_mode, combined_comp
 from robot_shadow import MotionShadow
 from map_view import Viewport, MapState, OccupancyMap, AgvIcon, map_identifier
 from dashboard import Dashboard
+from nng_mapping import MappingReader, write_capture
 from focus_guard import safe_focus_get, physical_hold, physical_hold_state, continuous_supported
 from ros_telemetry import SSHReader, TOPICS as ROS_TOPICS, summary as ros_summary
 from connection_settings import ConnectionSettings, load_connection_settings
@@ -154,6 +155,9 @@ class App:
         self.ros_events = queue.Queue(maxsize=256)
         self.ros_generation = 0
         self.ros_reader = None
+        self.nng_reader = None
+        self.last_nng_reader = None
+        self.nng_status = tk.StringVar(value="NNG mapping: disconnected")
         self.bench_dialog = None
         self.real_session = MainBenchSession()
         self.combined_armed=False
@@ -192,6 +196,8 @@ class App:
         file_menu.add_command(label="Exit",command=self.close)
         menu.add_cascade(label="Application",menu=file_menu)
         map_menu=tk.Menu(menu,tearoff=False)
+        map_menu.add_command(label="Save NNG samples…",command=self.save_nng_samples)
+        map_menu.add_separator()
         map_menu.add_command(label="Import occupancy map…",command=self.import_map)
         map_menu.add_command(label="Export draft waypoints…",command=self.export_waypoints)
         map_menu.add_command(label="Clear draft waypoints",command=self.clear_waypoints)
@@ -253,6 +259,7 @@ class App:
         self.map_status=tk.StringVar(value="Waiting for localized robot pose")
         self.label(center,"Click map to add local draft points · never dispatches a task",self.panel,10).pack(pady=(0,3))
         tk.Label(center,textvariable=self.map_status,bg=self.panel,fg=self.accent,anchor="w",wraplength=500,height=2,justify="left").pack(fill="x",padx=12,pady=(0,9))
+        tk.Label(center,textvariable=self.nng_status,bg=self.panel,fg=self.accent,anchor="w",height=2,wraplength=500,justify="left").pack(fill="x",padx=12,pady=(0,5))
         self.label(side,"Live telemetry",self.panel,15).pack(pady=(13,4))
         self.label(side,"ROS 2 · last 30 seconds",self.panel,9).pack()
         self.telemetry_canvas=tk.Canvas(side,bg=self.panel,highlightthickness=0)
@@ -309,17 +316,64 @@ class App:
             self.clear_input()
             self.ros_status.set("Wait for the remote session to finish before disconnecting")
             return
-        if self.ros_reader is not None or self.client is not None:
+        if self.ros_reader is not None or self.client is not None or self.nng_reader is not None:
             self.clear_input()
             self.real_verified.set(False)
             self.disconnect_ros()
             self.disconnect()
+            self.disconnect_nng()
         else:
+            self.connect_nng()
             self.connect_ros()
             self.connect()
 
+    def connect_nng(self):
+        self.disconnect_nng()
+        self.last_nng_reader = None
+        try:
+            reader = MappingReader(self.ssh_host.get())
+            reader.start()
+            self.nng_reader = self.last_nng_reader = reader
+            self.nng_status.set("NNG mapping: connecting")
+        except (ValueError, RuntimeError) as exc:
+            self.nng_status.set("NNG mapping: " + str(exc))
+
+    def disconnect_nng(self):
+        if self.nng_reader is not None:
+            self.nng_reader.close()
+            self.nng_reader = None
+        self.nng_status.set("NNG mapping: disconnected")
+
+    def nng_summary(self, now):
+        reader = self.nng_reader
+        if reader is None:
+            return self.nng_status.get()
+        data = reader.status(now)
+        age = "—" if data["age"] is None else f'{data["age"]:.1f}s'
+        return (f'NNG mapping: {data["state"]} · {data["frames"]} frames · last {age}'
+                + " · raw format pending" if data["frames"] else
+                f'NNG mapping: {data["state"]} · {data["endpoint"]}')
+
+    def save_nng_samples(self):
+        if self.real_session.busy or (self.bench_dialog and self.bench_dialog.window.winfo_exists() and self.bench_dialog.busy):
+            messagebox.showinfo("NNG samples","Finish the active bench session first.",parent=self.root)
+            return
+        self.clear_input()
+        self.real_verified.set(False)
+        reader = self.last_nng_reader
+        samples = reader.samples() if reader else ()
+        if not samples:
+            messagebox.showinfo("NNG samples","No frames received yet. Connect while mapping is active.",parent=self.root)
+            return
+        path = filedialog.asksaveasfilename(parent=self.root,initialfile="kuka_mapping_samples.zip",defaultextension=".zip",filetypes=[("ZIP archive","*.zip")])
+        if path:
+            try:
+                write_capture(path,reader.address,samples)
+            except (OSError,ValueError) as exc:
+                messagebox.showerror("NNG samples",str(exc),parent=self.root)
+
     def settings(self):
-        if self.real_session.busy or self.ros_reader is not None or self.client is not None or (self.bench_dialog and self.bench_dialog.window.winfo_exists()):
+        if self.real_session.busy or self.ros_reader is not None or self.client is not None or self.nng_reader is not None or (self.bench_dialog and self.bench_dialog.window.winfo_exists()):
             messagebox.showinfo("Settings","Disconnect and close the bench window before changing the target.",parent=self.root)
             return
         self.clear_input()
@@ -345,12 +399,13 @@ class App:
             tk.Scale(body,from_=.01,to=.03,resolution=.005,variable=v,orient="horizontal").pack(fill="x")
             speeds.append(v)
         def apply():
-            if self.real_session.busy or self.ros_reader is not None or self.client is not None:
+            if self.real_session.busy or self.ros_reader is not None or self.client is not None or self.nng_reader is not None:
                 return
             self.real_session.configure_speeds(*(v.get() for v in speeds))
             for target,var in fields: target.set(var.get())
             selected=(self.ssh_host.get().strip(),self.ssh_user.get().strip(),self.ros_ns.get().strip())
             self.ssh_password_override=(selected,ssh_password.get()) if ssh_password.get() else None
+            self.last_nng_reader = None
             self.map_state.disconnect(clear_map=True); self.dashboard.reset()
             window.destroy()
         ttk.Button(body,text="Apply",command=apply).pack(side="right",pady=8)
@@ -363,7 +418,7 @@ class App:
         w=tk.Toplevel(self.root); self.diagnostics=w
         w.title("Diagnostics"); w.geometry("800x620")
         notebook=ttk.Notebook(w); notebook.pack(fill="both",expand=True,padx=8,pady=8)
-        for label,attr in (("Control log","motor_text"),("ROS state","ros_text"),("ROS JSON","ros_raw"),("VDA state","telemetry"),("VDA JSON","raw_text")):
+        for label,attr in (("Control log","motor_text"),("ROS state","ros_text"),("ROS JSON","ros_raw"),("VDA state","telemetry"),("VDA JSON","raw_text"),("NNG mapping","nng_text")):
             tab=ttk.Frame(notebook); notebook.add(tab,text=label)
             if attr in ("ros_raw","raw_text"):
                 bar=ttk.Frame(tab); bar.pack(fill="x")
@@ -371,6 +426,8 @@ class App:
                 setattr(self,"ros_topic" if attr=="ros_raw" else "raw_topic",var)
                 ttk.Combobox(bar,textvariable=var,values=list(ROS_TOPICS) if attr=="ros_raw" else TOPICS,state="readonly").pack(side="left")
                 ttk.Button(bar,text="Copy JSON",command=self.copy_ros_json if attr=="ros_raw" else self.copy_json).pack(side="right")
+            if attr=="nng_text":
+                ttk.Button(tab,text="Save NNG samples…",command=self.save_nng_samples).pack(anchor="e")
             if attr=="motor_text":
                 ttk.Button(tab,text="Copy control log",command=self.copy_control_log).pack(anchor="e")
             setattr(self,attr,self.text_view(tab))
@@ -754,6 +811,7 @@ class App:
                 return
         self.disconnect_ros()
         self.disconnect()
+        self.disconnect_nng()
         self.root.destroy()
     def motor_summary(self,now):
         return "\n".join([self.real_session.status,*list(self.real_session.log)])
@@ -903,7 +961,7 @@ class App:
             self.pad.create_oval(px-19,py-19,px+19,py+19,fill=self.accent,outline="")
         rv,rw=self.shadow.velocities(now)
         self.value.config(text="v "+display(rv," m/s")+"    ω "+display(rw," rad/s"))
-        connected=self.ros_reader is not None or self.client is not None
+        connected=self.ros_reader is not None or self.client is not None or self.nng_reader is not None
         connect_text="Disconnect" if connected else "Connect"
         if self.connect_button.cget("text")!=connect_text: self.connect_button.config(text=connect_text)
         connection_text="ROS: "+self.ros_status.get()+"  |  MQTT: "+self.status.get()
@@ -913,11 +971,16 @@ class App:
             self.draw_motion_view(now)
         if now-self.last_render>=.5:
             self.last_render=now
+            set_changed(self.nng_status,self.nng_summary(now))
             self.dashboard.draw(self.telemetry_canvas,now)
             rec=self.ros_messages.get("status")
             data=rec[0] if rec and 0<=now-rec[1]<=2 else {}
             self.health_label.config(text="Mode: "+display(data.get("mode"))+"   Fault: "+display(data.get("error_code"))+"\nMotors: "+display(data.get("motor_enabled"))+"   E-stop: "+display(data.get("emergency_on"))+"\nReported data only · not safety status")
             if self.diagnostics and self.diagnostics.winfo_exists():
+                reader = self.last_nng_reader
+                self.replace_text(self.nng_text,json.dumps(reader.status(now),indent=2) +
+                                  "\n\nRaw frames only; map schema and coordinate frame not verified."
+                                  if reader else "No NNG mapping session.")
                 self.replace_text(self.motor_text,self.motor_summary(now))
                 self.replace_text(self.ros_text,ros_summary(self.ros_messages,now,display))
                 ros_record=self.ros_messages.get(self.ros_topic.get())

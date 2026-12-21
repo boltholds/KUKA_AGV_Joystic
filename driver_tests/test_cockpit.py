@@ -78,11 +78,11 @@ class CockpitTests(unittest.TestCase):
         self.assertIsNone(dash.value("status","fused_v",13.))
 
     def test_connect_toggles_telemetry_only(self):
-        app=SimpleNamespace(real_session=Mock(busy=False),bench_dialog=None,ros_reader=None,client=None,connect_ros=Mock(),connect=Mock(),clear_input=Mock(),real_verified=Mock(),disconnect_ros=Mock(),disconnect=Mock())
+        app=SimpleNamespace(real_session=Mock(busy=False),bench_dialog=None,ros_reader=None,client=None,nng_reader=None,connect_nng=Mock(),disconnect_nng=Mock(),connect_ros=Mock(),connect=Mock(),clear_input=Mock(),real_verified=Mock(),disconnect_ros=Mock(),disconnect=Mock())
         App.toggle_connection(app)
-        app.connect_ros.assert_called_once(); app.connect.assert_called_once()
+        app.connect_ros.assert_called_once(); app.connect.assert_called_once(); app.connect_nng.assert_called_once()
         app.real_session.start.assert_not_called()
         app.ros_reader=object()
         App.toggle_connection(app)
-        app.disconnect_ros.assert_called_once(); app.disconnect.assert_called_once()
+        app.disconnect_ros.assert_called_once(); app.disconnect.assert_called_once(); app.disconnect_nng.assert_called_once()
         app.real_session.start.assert_not_called()
