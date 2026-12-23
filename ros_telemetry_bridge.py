@@ -13,7 +13,25 @@ TOPICS = {
     "battery": "BatteryInfo",
     "localizer_pose": "LocalizerPose",
     "app_running_status": "AppRunningStatus",
+    "KeyPartStatus": "KeyPartStatus",
+    "keypart": "KeyPartStatus",
+    "camera": "CameraException",
 }
+
+
+IDENTITY_FIELDS = {"KeyPartStatus": "part_name", "keypart": "part_name",
+                   "camera": "camera_sn"}
+MAX_IDENTITIES = 64
+
+
+def sample_key(kind, message):
+    field = IDENTITY_FIELDS.get(kind)
+    if field is None:
+        return kind, ""
+    identity = getattr(message, field, None)
+    if not isinstance(identity, str) or not identity.strip() or len(identity) > 160:
+        return None
+    return kind, identity.strip()
 
 
 def clean(value):
@@ -69,10 +87,19 @@ def main():
     node = rclpy.create_node("kuka_lab_telemetry_reader")
     pending = {}
     subscriptions = []
+    identities = {kind: set() for kind in IDENTITY_FIELDS}
 
     def callback(kind):
         def receive(message):
-            pending[kind] = (time.monotonic(), message)
+            key = sample_key(kind, message)
+            if key is None:
+                return
+            if kind in identities:
+                known = identities[kind]
+                if key not in known and len(known) >= MAX_IDENTITIES:
+                    return
+                known.add(key)
+            pending[key] = (time.monotonic(), message)
         return receive
 
     try:
@@ -80,19 +107,27 @@ def main():
         qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
                          durability=DurabilityPolicy.VOLATILE)
         for kind, type_name in TOPICS.items():
+            message_type = getattr(msg, type_name, None)
+            if kind in IDENTITY_FIELDS and message_type is None:
+                print("Optional telemetry type unavailable: " + type_name, file=sys.stderr, flush=True)
+                continue
+            # Device reports share a topic; allow bursts from several devices.
+            device_qos = QoSProfile(depth=32, reliability=ReliabilityPolicy.BEST_EFFORT,
+                                    durability=DurabilityPolicy.VOLATILE) if kind in IDENTITY_FIELDS else qos
             subscriptions.append(node.create_subscription(
-                getattr(msg, type_name), namespace + "/" + kind, callback(kind), qos))
+                message_type, namespace + "/" + kind, callback(kind), device_qos))
         emit({"type": "ready", "namespace": namespace})
-        next_send = {kind: time.monotonic() for kind in TOPICS}
+        next_send = {}
         sequence = {kind: 0 for kind in TOPICS}
         while rclpy.ok() and not closed.is_set() and time.monotonic() - heartbeat[0] < 12:
             rclpy.spin_once(node, timeout_sec=0.1)
             now = time.monotonic()
-            for kind, (received, message) in list(pending.items()):
-                if now < next_send[kind]:
+            for key, (received, message) in list(pending.items()):
+                kind = key[0]
+                if now < next_send.get(key, 0):
                     continue
-                del pending[kind]
-                next_send[kind] = now + (.1 if kind == 'status' else .5)
+                del pending[key]
+                next_send[key] = now + (.1 if kind == 'status' else .5)
                 sequence[kind] += 1
                 try:
                     data = message_to_json(message)
