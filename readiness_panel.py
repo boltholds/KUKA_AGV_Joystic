@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from readiness import checks, mapping_comparison, recent, MAP_MAX_AGE
+from robot_errors import SLAM_POSE_ERROR, SLAM_POSE_POLICY
 from readiness_bridge import PREFIX
 from rcm_state import RCMReader, MAP_STATES
 from ros_telemetry import _remote_python
@@ -166,13 +167,19 @@ class ReadinessDialog:
         self.header.set(f"Не пройдено: {blocked} · Не проверено: {unknown} · совпало: {len(rows)-blocked-unknown} "
                         "· Предварительная оценка для шасси, не итоговый допуск")
         status=recent(ros.get("status"),now,5) or {}
+        app_status=recent(ros.get("app_running_status"),now,10) or {}
+        app_codes=app_status.get("error_code")
+        slam_note=("\n0x8201: " + SLAM_POSE_POLICY
+                   if isinstance(app_codes,(list,tuple)) and any(type(c) is int and c==SLAM_POSE_ERROR for c in app_codes)
+                   else "")
         graph=recent(self.graph,now,MAP_MAX_AGE)
         endpoints=("DDS /cmd_vel: издателей "+value(graph.get("publishers"))+", подписчиков "+value(graph.get("subscribers"))
                    +" (без тестового издателя; только снимок)" if graph else "DDS /cmd_vel: нет свежего снимка")
         self.context.set(f"Локализация (ROS): {value(status.get('localizer_normal'))} · "
                          f"raw_error_code: {value(status.get('raw_error_code'))} · {endpoints}\n"
                          "Заряд ≥30% и диапазон напряжения — ограничения нашего стенда. "
-                         "Физические условия, подтверждение оператора и реальный DDS preflight здесь не проверяются.")
+                         "Физические условия, подтверждение оператора и реальный DDS preflight здесь не проверяются."
+                         +slam_note)
         snap=self.rcm.snapshot(now) if connected else {"report":None}
         m=(snap.get("report") or {}).get("mapping")
         r=recent(self.ros_record,now,MAP_MAX_AGE)
