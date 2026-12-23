@@ -17,6 +17,7 @@ from mapping_panel import MappingDialog
 from mission_panel import MissionDialog
 from work_mode import LABELS as WORK_MODE_LABELS, reported_mode
 from work_mode_panel import WorkModeDialog
+from robot_errors import RobotErrorsDialog, ErrorHistory, code_text
 from focus_guard import safe_focus_get, physical_hold, physical_hold_state, continuous_supported
 from ros_telemetry import SSHReader, TOPICS as ROS_TOPICS, summary as ros_summary
 from connection_settings import ConnectionSettings, load_connection_settings
@@ -164,6 +165,8 @@ class App:
         self.preview_scale=35.
         self.preview_image=None
         self.diagnostics=None
+        self.error_dialog=None
+        self.error_history=ErrorHistory()
         self.ros_events = queue.Queue(maxsize=256)
         self.ros_generation = 0
         self.ros_reader = None
@@ -208,6 +211,7 @@ class App:
         file_menu=tk.Menu(menu,tearoff=False)
         file_menu.add_command(label="Settings…",command=self.settings)
         file_menu.add_command(label="Diagnostics…",command=self.open_diagnostics)
+        file_menu.add_command(label="Ошибки робота…",command=self.open_robot_errors)
         file_menu.add_command(label="Sensor Fusion (offline)…",command=self.open_sensor_fusion)
         file_menu.add_separator()
         file_menu.add_command(label="Exit",command=self.close)
@@ -301,8 +305,9 @@ class App:
         self.label(side,"ROS 2 · last 30 seconds",self.panel,9).pack()
         self.telemetry_canvas=tk.Canvas(side,bg=self.panel,highlightthickness=0)
         self.telemetry_canvas.pack(fill="both",expand=True,padx=8,pady=6)
-        self.health_label=tk.Label(side,text="No recent data",bg=self.panel,fg=self.fg,justify="left",anchor="w",wraplength=235,height=3)
-        self.health_label.pack(fill="x",padx=12,pady=(0,10))
+        self.health_label=tk.Label(side,text="No recent data",bg=self.panel,fg=self.fg,justify="left",anchor="w",wraplength=235,height=4)
+        self.health_label.pack(fill="x",padx=12,pady=(0,4))
+        ttk.Button(side,text="Ошибки робота…",command=self.open_robot_errors).pack(fill="x",padx=12,pady=(0,8))
         self.rendered={}
         self.last_render=-1.0
         root.bind("<KeyPress>",self.keydown)
@@ -452,6 +457,15 @@ class App:
         ttk.Button(body,text="Apply",command=apply).pack(side="right",pady=8)
         ttk.Button(body,text="Cancel",command=window.destroy).pack(side="right",padx=6)
     
+    def open_robot_errors(self):
+        self.clear_input()
+        self.real_verified.set(False)
+        if self.error_dialog and self.error_dialog.window.winfo_exists():
+            self.error_dialog.window.lift()
+            return
+        self.error_dialog=RobotErrorsDialog(self)
+        self.error_dialog.update(time.monotonic())
+
     def open_diagnostics(self):
         self.clear_input()
         if self.diagnostics and self.diagnostics.winfo_exists():
@@ -673,6 +687,7 @@ class App:
             self.ros_reader.close()
             self.ros_reader=None
         self.ros_messages.clear()
+        if hasattr(self, "error_history"): self.error_history.reset()
         self.shadow.disconnect()
         self.map_state.disconnect()
         self.dashboard.reset()
@@ -1089,6 +1104,7 @@ class App:
                 self.ros_messages[kind]=(data,received)
                 self.dashboard.observe(kind,data,received)
                 if kind=="status":
+                    self.error_history.observe(data,received)
                     self.shadow.observe(data,received,sample_time,sequence)
                 set_changed(self.ros_status,"ROS 2 connected — shared SSH; see sample age")
         ready,done=self.real_session.poll()
@@ -1177,7 +1193,9 @@ class App:
             self.dashboard.draw(self.telemetry_canvas,now)
             rec=self.ros_messages.get("status")
             data=rec[0] if rec and 0<=now-rec[1]<=2 else {}
-            self.health_label.config(text="Mode: "+display(data.get("mode"))+"   Fault: "+display(data.get("error_code"))+"\nMotors: "+display(data.get("motor_enabled"))+"   E-stop: "+display(data.get("emergency_on"))+"\nReported data only · not safety status")
+            self.health_label.config(text="Mode: "+display(data.get("mode"))+"   Fault: "+display(data.get("error_code"))+"\nRaw: "+code_text(data.get("raw_error_code"))+"\nMotors: "+display(data.get("motor_enabled"))+"   E-stop: "+display(data.get("emergency_on"))+"\nReported data only · not safety status")
+            if self.error_dialog and self.error_dialog.window.winfo_exists():
+                self.error_dialog.update(now)
             if self.diagnostics and self.diagnostics.winfo_exists():
                 reader = self.last_nng_reader
                 self.replace_text(self.nng_text,json.dumps(reader.status(now),indent=2) +
