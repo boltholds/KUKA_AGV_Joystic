@@ -191,13 +191,18 @@ class RobotErrorsDialog:
                   wraplength=800).pack(anchor="w", pady=(4, 10))
         tabs = ttk.Notebook(body)
         tabs.pack(fill="both", expand=True)
+        self.tabs = tabs
         self.current = self._text_tab(tabs, "Текущие сообщения")
         self.history = self._text_tab(tabs, "Наблюдавшиеся коды ROS")
+        self.equipment = self._text_tab(tabs, "Состояние оборудования")
         bar = ttk.Frame(body)
         bar.pack(fill="x", pady=(8, 0))
         ttk.Button(bar, text="Копировать отчёт", command=self.copy).pack(side="left")
         ttk.Button(bar, text="Закрыть", command=self.window.destroy).pack(side="right")
         self.last = {}
+
+    def show_equipment(self):
+        self.tabs.select(2)
 
     def _text_tab(self, tabs, label):
         frame = ttk.Frame(tabs)
@@ -217,11 +222,21 @@ class RobotErrorsDialog:
         view.configure(state="normal")
         view.delete("1.0", "end")
         view.insert("1.0", text)
+        if view is self.equipment:
+            colors = {"Норма по сообщению": "#187542", "Отклонение": "#ae2929",
+                      "Противоречие источников": "#ae2929", "Данные устарели": "#906000",
+                      "Нет данных": "#68717a", "Неопределённый статус": "#906000"}
+            for i, line in enumerate(text.splitlines(), 1):
+                state = line.rsplit(" — ", 1)[-1]
+                if state in colors:
+                    view.tag_configure(state, foreground=colors[state], font=("Segoe UI", 10, "bold"))
+                    view.tag_add(state, f"{i}.0", f"{i}.end")
         view.configure(state="disabled")
         view.yview_moveto(pos)
         self.last[view] = text
 
     def update(self, now):
+        self._replace(self.equipment, self.app.equipment_monitor.report(now, self.app.ros_messages))
         groups = diagnostic_report(self.app.ros_messages, self.app.messages, now, datetime.now(timezone.utc))
         lines = []
         for heading, rows in groups:
@@ -237,4 +252,4 @@ class RobotErrorsDialog:
 
     def copy(self):
         self.window.clipboard_clear()
-        self.window.clipboard_append(self.current.get("1.0", "end-1c") + "\n\n" + self.history.get("1.0", "end-1c"))
+        self.window.clipboard_append(self.current.get("1.0", "end-1c") + "\n\n" + self.history.get("1.0", "end-1c") + "\n\n" + self.equipment.get("1.0", "end-1c"))
