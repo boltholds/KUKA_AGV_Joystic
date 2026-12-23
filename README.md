@@ -78,7 +78,7 @@ The Connect button also starts a read-only NNG subscriber at
 Install the updated requirements first. While the native mapper is active,
 the Navigation panel reports received frames and their age. **Map → Save NNG
 samples…** exports up to 10 latest complete messages (32 MiB total, maximum
-16 MiB per frame) to a local ZIP with a manifest. Diagnostics → NNG mapping
+16 MiB per frame) plus up to 8 recent non-empty grid messages (separate 32 MiB budget) to a local ZIP with a manifest. Grid messages remain captured even after ordinary frames rotate out. Diagnostics → NNG mapping
 shows counters and a hex prefix. Disconnect stops the subscriber and retains
 the last capture until a new connection or target change. The NNG reader sends no mapping commands. The observed `protobuf/map_raw` envelope contains repeated XY float32
 records. Ten captured stationary frames decoded successfully (1016–2116
@@ -90,6 +90,23 @@ its moving-pose semantics, units and transformation into the global map
 still need verification. Points are sensor/map preview samples, not occupied
 cells or evidence of free space. Draft waypoint clicks are disabled in this
 view; no routes are dispatched and no map data is sent back to the robot.
+
+The recovered MapStreamMessage schema also decodes grid dimensions, resolution,
+offset, map bytes, global flag and QR/reflector features. If the raster has
+exactly width × height bytes it is shown as an unregistered grayscale image
+(no robot icon or route overlay). Actual live raster payloads have not yet
+been observed; synthetic tests exercise this path. Unknown encoding is not
+interpreted. **Map → Stationary cloud accumulation** optionally combines
+quantized XY samples at an approximately unchanged provisional pose
+(bounded to 12,000 points; resets on pose change or data gap).
+Reset it explicitly between mapping sessions. This is diagnostic only,
+not moving-frame registration or an occupancy map.
+
+**Map → Open saved KUKA map (YAML/PGM)…** opens an offline grayscale raster
+from a flat OEM YAML and sibling P5 PGM. Extract the map archive into a
+directory, then select the YAML. Click to mark local draft points; undo/clear
+and export a separate unregistered preview JSON. It cannot be imported as a
+VDA mission and no robot pose or map ID is inferred from the filename.
 
 The SLAM layer is prepared for an occupancy-grid adapter. Use **Map → Import occupancy map**
 for a local JSON file with this schema (illustrative data only):

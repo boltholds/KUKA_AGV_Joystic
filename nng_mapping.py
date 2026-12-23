@@ -1,4 +1,4 @@
-"""Receive-only native mapping preview transport; payload schema is unverified."""
+"""Receive-only native mapping preview transport."""
 from collections import deque
 from datetime import datetime, timezone
 import json
@@ -7,11 +7,16 @@ import threading
 import time
 import zipfile
 from mapping_preview import decode_preview
+from dataclasses import replace
+import math
 
 PORT = 5573
 MAX_FRAME = 16 * 1024 * 1024
 MAX_CAPTURE = 32 * 1024 * 1024
 MAX_SAMPLES = 10
+MAX_GRID_CAPTURE = 32 * 1024 * 1024
+MAX_GRID_SAMPLES = 8
+MAX_ACCUMULATED = 12000
 
 
 class MappingReader:
@@ -31,6 +36,12 @@ class MappingReader:
         self._size = 0
         self._preview = None
         self._decoded = 0
+        self._grid_samples = deque()
+        self._grid_bytes = 0
+        self._grid_count = 0
+        self._accum = {}
+        self._accum_pose = None
+        self._accum_preview = None
 
     def start(self):
         self._thread.start()
@@ -50,11 +61,35 @@ class MappingReader:
         with self._lock:
             self._count += 1
             self._total += len(data)
-            self._last = time.monotonic()
+            now = time.monotonic()
+            gap = self._last is None or now-self._last > 3
+            self._last = now
             self._state = "Receiving"
             if decoded is not None:
                 self._decoded += 1
                 self._preview = (self._count, self._last, decoded)
+                pose = decoded.pose_hint
+                # No cross-pose registration is assumed. Stationary diagnostic only.
+                if (gap or pose is None or self._accum_pose is None or
+                        math.dist(pose[:2], self._accum_pose[:2]) > .005 or
+                        abs(pose[2]-self._accum_pose[2]) > .005):
+                    self._accum.clear()
+                    self._accum_pose = pose
+                if pose is not None:
+                    for x, y in decoded.points:
+                        key = (round(x/.025), round(y/.025))
+                        if len(self._accum) >= MAX_ACCUMULATED and key not in self._accum:
+                            break
+                        self._accum[key] = (x, y)
+                self._accum_preview = (self._count, self._last,
+                                       replace(decoded, points=tuple(self._accum.values())))
+                if decoded.grid and decoded.grid.pixels:
+                    self._grid_count += 1
+                    while self._grid_samples and (len(self._grid_samples) >= MAX_GRID_SAMPLES or
+                           self._grid_bytes + len(data) > MAX_GRID_CAPTURE):
+                        self._grid_bytes -= len(self._grid_samples.popleft()[2])
+                    self._grid_samples.append((self._count, datetime.now(timezone.utc).isoformat(), data))
+                    self._grid_bytes += len(data)
             while self._samples and (len(self._samples) >= MAX_SAMPLES or
                                      self._size + len(data) > MAX_CAPTURE):
                 self._size -= len(self._samples.popleft()[2])
@@ -98,17 +133,27 @@ class MappingReader:
                 "bytes": self._total, "age": age, "saved": len(self._samples),
                 "saved_bytes": self._size,
                 "decoded_frames": self._decoded,
+                "grid_frames": self._grid_count,
+                "grid_saved": len(self._grid_samples),
+                "accumulated_points": len(self._accum),
                 "preview_points": len(self._preview[2].points) if self._preview else 0,
                 "prefix": self._samples[-1][2][:48].hex(" ") if self._samples else "",
             }
 
-    def preview(self):
+    def preview(self, accumulated=False):
         with self._lock:
-            return self._preview
+            return self._accum_preview if accumulated else self._preview
+
+    def reset_accumulation(self):
+        with self._lock:
+            self._accum.clear()
+            self._accum_pose = None
+            self._accum_preview = self._preview
 
     def samples(self):
         with self._lock:
-            return tuple(self._samples)
+            by_sequence = {x[0]: x for x in (*self._samples, *self._grid_samples)}
+            return tuple(by_sequence[k] for k in sorted(by_sequence))
 
 
 def write_capture(path, endpoint, samples):

@@ -11,7 +11,8 @@ from robot_shadow import MotionShadow
 from map_view import Viewport, MapState, OccupancyMap, AgvIcon, map_identifier
 from dashboard import Dashboard
 from nng_mapping import MappingReader, write_capture
-from mapping_preview import preview_ppm
+from mapping_preview import preview_ppm, grayscale_ppm
+from saved_map import SavedMap, SavedMapDialog
 from mapping_panel import MappingDialog
 from mission_panel import MissionDialog
 from work_mode import LABELS as WORK_MODE_LABELS, reported_mode
@@ -158,6 +159,8 @@ class App:
         self.view_snapshot=None
         self.preview_enabled=tk.BooleanVar(value=True)
         self.preview_visible=False
+        self.accumulated_preview=tk.BooleanVar(value=False)
+        self.saved_map_dialog=None
         self.preview_scale=35.
         self.preview_image=None
         self.diagnostics=None
@@ -212,6 +215,9 @@ class App:
         map_menu.add_command(label="Mapping control…",command=self.open_mapping)
         map_menu.add_command(label="Save NNG samples…",command=self.save_nng_samples)
         map_menu.add_separator()
+        map_menu.add_command(label="Open saved KUKA map (YAML/PGM)…",command=self.open_saved_map)
+        map_menu.add_checkbutton(label="Stationary cloud accumulation",variable=self.accumulated_preview,command=self.change_preview)
+        map_menu.add_command(label="Reset accumulated cloud",command=self.reset_accumulation)
         map_menu.add_command(label="Import occupancy map…",command=self.import_map)
         map_menu.add_command(label="Export draft waypoints…",command=self.export_waypoints)
         map_menu.add_command(label="Clear draft waypoints",command=self.clear_waypoints)
@@ -385,7 +391,7 @@ class App:
         data = reader.status(now)
         age = "—" if data["age"] is None else f'{data["age"]:.1f}s'
         return (f'NNG mapping: {data["state"]} · {data["frames"]} frames · last {age}'
-                + f' · {data["decoded_frames"]} decoded' if data["frames"] else
+                + f' · {data["decoded_frames"]} decoded · {data["grid_frames"]} grid' if data["frames"] else
                 f'NNG mapping: {data["state"]} · {data["endpoint"]}')
 
     def save_nng_samples(self):
@@ -480,6 +486,28 @@ class App:
             self.map_scale=min(500.,max(15.,self.map_scale*factor))
         self._map_key=None
         self.view_snapshot=None
+
+    def reset_accumulation(self):
+        self.clear_input()
+        self.real_verified.set(False)
+        if self.nng_reader: self.nng_reader.reset_accumulation()
+        self._map_key=None
+
+    def open_saved_map(self):
+        dialog=self.saved_map_dialog
+        if dialog and dialog.window.winfo_exists():
+            dialog.window.lift()
+            return
+        if self.real_session.busy or any(d and d.window.winfo_exists() for d in
+                (self.bench_dialog,self.mapping_dialog,self.mission_dialog,self.work_mode_dialog)):
+            messagebox.showinfo("Saved map","Close active control windows first.",parent=self.root)
+            return
+        self.clear_input()
+        self.real_verified.set(False)
+        path=filedialog.askopenfilename(parent=self.root,filetypes=[("KUKA map YAML","*.yaml")])
+        if path:
+            try: self.saved_map_dialog=SavedMapDialog(self,SavedMap.load(path))
+            except (ValueError,OSError,TypeError) as exc: messagebox.showerror("Saved map",str(exc),parent=self.root)
 
     def import_map(self):
         self.clear_input()
@@ -917,10 +945,25 @@ class App:
         stale = now - received > 3
         self.preview_visible=True
         self.view_snapshot=None
-        set_changed(self.map_hint,"Preview only · no waypoints or occupancy classification")
+        set_changed(self.map_hint,"Preview only · no waypoints or navigation registration")
+        if frame.grid and frame.grid.pixels and frame.grid.raster_ready:
+            key=("grid",sequence,width,height,stale,id(self.nng_reader))
+            set_changed(self.map_status,("STALE — frozen" if stale else "Live mapper raster") +
+                        f" · {frame.grid.width} × {frame.grid.height} · {frame.grid.resolution:.3f} m/px · unregistered")
+            if key != self._map_key:
+                self._map_key=key
+                ppm,_,_=grayscale_ppm(frame.grid.pixels,frame.grid.width,frame.grid.height,min(width,1600),min(height,1200))
+                self.preview_image=tk.PhotoImage(master=self.root,data=ppm,format="PPM")
+                self.map.delete("all")
+                self.map.create_image(width/2,height/2,image=self.preview_image)
+            return
+        if frame.pose_hint is None:
+            set_changed(self.map_status,"Mapper frame has no pose; raster unavailable or unsupported")
+            self.map.delete("all")
+            return
         set_changed(self.map_status,("STALE — frozen" if stale else "Live mapper") +
-                    f" · {len(frame.points)} XY points · pose/frame provisional")
-        key=("nng",sequence,width,height,self.preview_scale,stale,id(self.nng_reader))
+                    f" · {len(frame.points)} XY points · " + ("stationary accumulation · " if self.accumulated_preview.get() else "") + "pose/frame provisional")
+        key=("nng",sequence,width,height,self.preview_scale,stale,id(self.nng_reader),self.accumulated_preview.get())
         if key==self._map_key:
             return
         self._map_key=key
@@ -952,7 +995,7 @@ class App:
         pose=self.shadow.mapped_pose(now)
         map_id=map_identifier(self.ros_messages,now)
         state.observe(pose,map_id)
-        preview=self.nng_reader.preview() if self.nng_reader is not None and self.preview_enabled.get() else None
+        preview=self.nng_reader.preview(self.accumulated_preview.get()) if self.nng_reader is not None and self.preview_enabled.get() else None
         if preview is not None:
             self.draw_preview(preview,now,W,H)
             return
