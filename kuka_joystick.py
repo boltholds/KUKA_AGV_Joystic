@@ -208,6 +208,7 @@ class App:
         file_menu=tk.Menu(menu,tearoff=False)
         file_menu.add_command(label="Settings…",command=self.settings)
         file_menu.add_command(label="Diagnostics…",command=self.open_diagnostics)
+        file_menu.add_command(label="Sensor Fusion (offline)…",command=self.open_sensor_fusion)
         file_menu.add_separator()
         file_menu.add_command(label="Exit",command=self.close)
         menu.add_cascade(label="Application",menu=file_menu)
@@ -492,6 +493,20 @@ class App:
         self.real_verified.set(False)
         if self.nng_reader: self.nng_reader.reset_accumulation()
         self._map_key=None
+
+    def open_sensor_fusion(self):
+        if self.real_session.busy or any(d and d.window.winfo_exists() for d in
+                (self.bench_dialog,self.mapping_dialog,self.mission_dialog,self.work_mode_dialog,self.saved_map_dialog)):
+            messagebox.showinfo("Sensor Fusion","Close active control windows first.",parent=self.root)
+            return
+        self.clear_input()
+        self.real_verified.set(False)
+        try:
+            from sensor_fusion_panel import SensorFusionDialog
+        except ImportError:
+            messagebox.showerror("Sensor Fusion","Install requirements.txt (numpy is required).",parent=self.root)
+            return
+        SensorFusionDialog(self)
 
     def open_saved_map(self):
         dialog=self.saved_map_dialog

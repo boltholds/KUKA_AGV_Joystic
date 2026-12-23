@@ -261,3 +261,20 @@ points or sent to VDA/ROS. A new reference position invalidates the plan.
 Actual autonomous mapping needs a verified live occupancy raster and mapper pose
 in a common frame, approved navigation integration, and validated protective
 functions on the real vehicle. The offline preview does not enable movement.
+
+## Sensor Fusion (offline)
+
+Application → **Sensor Fusion (offline)…** opens a recording-analysis window.
+Install updated requirements (NumPy). Open the JSONL or JSONL.GZ recorded from
+the four ROS topics. It reports source-timestamp rates, arrival age (where
+stamped), exact same-timestamp duplicate sensor values, stationary sample
+statistics, pose extent, and raw localization-quality tuples. Source and
+receive clocks must agree for age estimates. The unstamped extended pose
+uses receive time only. Zero variance is not an uncertainty estimate.
+
+The separate **Synthetic EKF** tab compares a deterministic artificial
+unicycle trajectory, biased odometry, and an EKF corrected by independent
+synthetic position/yaw observations. Q/R are illustrative simulation settings,
+not KUKA calibration. The real recording is never passed through the synthetic
+filter or published; dynamic calibration, independent measurements and frame
+validation are still necessary. No ROS/MQTT commands or map registration.
