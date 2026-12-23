@@ -347,3 +347,29 @@ Live frames expire after 3 seconds. Freeze is explicitly labeled as a
 snapshot. No sensor ray origins or coordinate registration have been
 verified; scan matching, ray clearing and cross-pose probabilistic
 occupancy fusion are intentionally not enabled.
+
+## Guided SLAM (operator draft)
+
+Map → Guided SLAM (план оператора) is a separate frozen-map editor.
+Open a saved native map bundle/YAML or capture a fresh NNG native grid.
+Place a manual **Старт**, add ordered **Цели** (up to 20), then optionally
+draw allowed and forbidden polygons (up to 8 per kind; 3–24 vertices).
+Complete each polygon before planning. With no allowed polygon the entire
+raster is eligible; forbidden polygons always take precedence.
+
+A four-connected A* preview visits the goals in the selected order.
+Only exact white cells are free. The allowed mask is conservatively
+eroded at polygon boundaries and by the square chassis clearance
+(980 × 650 mm bounding circle plus illustrative 10 cm buffer).
+Unknown, intermediate grayscale, occupied cells, map exterior and
+forbidden areas are blocked for the entire assumed footprint.
+If a goal is blocked or unreachable, the planner stops at the last
+completed goal, reports the remaining goals as pending and does not
+invent a route through unknown cells. The calculation is bounded to
+250,000 raster cells and 500,000 total expansions.
+
+Every map replacement clears the annotations with confirmation:
+there is no verified cross-frame registration. A point-only NNG
+stream cannot be used for planning. Save optional JSON with pixel
+drafts and raster hash; deliberately no executable waypoints.
+No motion commands, map switching or automatic execution.

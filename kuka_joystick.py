@@ -167,6 +167,7 @@ class App:
         self.live_exploration_dialog=None
         self.map_manager_dialog=None
         self.online_mapping_dialog=None
+        self.guided_mapping_dialog=None
         self.preview_scale=35.
         self.preview_image=None
         self.diagnostics=None
@@ -232,6 +233,7 @@ class App:
         map_menu.add_command(label="Open saved KUKA map (YAML/PGM)…",command=self.open_saved_map)
         map_menu.add_command(label="Map Manager (offline)…",command=self.open_map_manager)
         map_menu.add_command(label="Онлайн-картография (просмотр)…",command=self.open_online_mapping)
+        map_menu.add_command(label="Guided SLAM (план оператора)…",command=self.open_guided_mapping)
         map_menu.add_checkbutton(label="Stationary cloud accumulation",variable=self.accumulated_preview,command=self.change_preview)
         map_menu.add_command(label="Reset accumulated cloud",command=self.reset_accumulation)
         map_menu.add_command(label="Import occupancy map…",command=self.import_map)
@@ -589,6 +591,26 @@ class App:
             messagebox.showerror("Онлайн-картография","Установите requirements.txt (numpy).",parent=self.root)
             return
         self.online_mapping_dialog=OnlineMappingDialog(self.root,lambda:self.nng_reader)
+
+    def open_guided_mapping(self):
+        dialog=self.guided_mapping_dialog
+        if dialog and dialog.window.winfo_exists():
+            dialog.window.lift()
+            return
+        if self.real_session.busy or self.combined_armed or any(d and d.window.winfo_exists() for d in
+                (self.bench_dialog,self.mapping_dialog,self.mission_dialog,self.work_mode_dialog,
+                 self.saved_map_dialog,self.auto_mapping_dialog,self.live_exploration_dialog,
+                 self.map_manager_dialog,self.online_mapping_dialog)):
+            messagebox.showinfo("Guided SLAM","Закройте активные окна управления.",parent=self.root)
+            return
+        self.clear_input()
+        self.real_verified.set(False)
+        try:
+            from guided_mapping_panel import GuidedMappingDialog
+        except ImportError:
+            messagebox.showerror("Guided SLAM","Установите requirements.txt (numpy).",parent=self.root)
+            return
+        self.guided_mapping_dialog=GuidedMappingDialog(self.root,lambda:self.nng_reader)
 
     def open_sensor_fusion(self):
         if self.real_session.busy or any(d and d.window.winfo_exists() for d in
