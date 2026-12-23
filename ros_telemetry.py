@@ -12,7 +12,7 @@ from ros_telemetry_bridge import PREFIX, TOPICS
 DEFAULT_NS = "/nsid_9c_04_b6_38_05_87"
 STALE_SECONDS = {"status": 5, "base_control_status": 5, "battery": 15,
                  "localizer_pose": 5, "app_running_status": 10,
-                 "KeyPartStatus": 20, "keypart": 20, "camera": 20}
+                 "KeyPartStatus": 20, "keypart": 20, "camera": 20, "planningStatus": 5}
 MAX_LINE = 512_000
 
 
@@ -194,6 +194,7 @@ def summary(records, now, display):
             ("Error code", "error_code", ""), ("Time sync fault", "timesync_fault", ""),
             ("Controller offline", "controller_offline", ""), ("Odometry timeout", "odom_timeout", ""),
         ],
+        "planningStatus": [(k, k, "") for k in ("task_id", "task_status", "safe_status", "error_code", "remote_control_status")],
         "battery": [],
         "localizer_pose": [("Map ID", "map_id", ""), ("Quality", "quality", "")],
         "app_running_status": [("Device number", "device_number", ""), ("Current map", "current_map", ""),

@@ -278,3 +278,14 @@ synthetic position/yaw observations. Q/R are illustrative simulation settings,
 not KUKA calibration. The real recording is never passed through the synthetic
 filter or published; dynamic calibration, independent measurements and frame
 validation are still necessary. No ROS/MQTT commands or map registration.
+
+## Auto Mapping simulation
+
+Map → Auto Mapping (simulation) opens a deterministic synthetic two-room map,
+with ray-cast observations, known-free footprint erosion, frontier candidates,
+replanning, trace, start/pause/step/reset and coverage of the raster. No commands
+or navigation targets are published; it does not operate the real robot and does
+not certify free space, braking, sensor coverage or safety. Unreachable unknown
+cells may remain. PlanningStatus is an optional read-only ROS telemetry stream;
+missing/stale records are shown as such. Reported status codes are diagnostic
+only. Live mapping and manual control remain independent existing windows.

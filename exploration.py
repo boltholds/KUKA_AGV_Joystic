@@ -23,7 +23,7 @@ class ExplorationPlan:
     radius_cells: int
 
 
-def plan_frontier(model, start):
+def plan_frontier(model, start, excluded=()):
     """Find a reachable viewpoint near a free/unknown boundary.
 
     Only exact white (255) is traversable; exact gray (128) is unknown.
@@ -41,6 +41,7 @@ def plan_frontier(model, start):
     x, y = start
     if not (0 <= x < w and 0 <= y < h):
         raise ValueError("Reference outside raster")
+    excluded = set(excluded)
     pixels = model.pixels
     free = pixels.count(255)
     observed = 100.0*(free+pixels.count(0))/n
@@ -105,7 +106,7 @@ def plan_frontier(model, start):
     while queue:
         i = queue.popleft()
         # BFS order breaks ties in favor of a shorter path from the reference.
-        if distance[i] >= 0 and (best is None or distance[i] < distance[best]):
+        if distance[i] >= 0 and (i%w, i//w) not in excluded and (best is None or distance[i] < distance[best]):
             best = i
         for j in neighbors(i):
             if allowed[j] and parent[j] < 0:
