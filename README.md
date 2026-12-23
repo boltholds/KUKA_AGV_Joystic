@@ -417,3 +417,21 @@ a manifest with counts, dropped-record flags, and provisional decoded hints.
 Source stamps are retained alongside robot and PC receive timestamps; PC times
 do not establish exact source synchronization. No coordinate transform or
 navigation readiness is inferred. Existing output files are never overwritten.
+
+### Штатное состояние RobotControlManager (RCM)
+
+В меню Application → «Штатное состояние RCM…» открывается отдельное окно
+телеметрии. Оно подключается только NNG SUB к адресу робота на TCP 5571;
+сокетов REQ, отправки команд и действий с картой нет.
+Формат `0b RobotStatus + RobotState protobuf` установлен статически по
+переданному бинарнику RobotControlManager 2.4.2.HF1. Фактический поток
+на роботе ещё нужно проверить. Окно показывает MapStatus, LocalizerStatus,
+TaskStatus, ошибки приложения и маршрутизации, счётчики сканов и свежесть.
+Прогресс и match_rate выводятся как исходные числа, без предположений
+о шкале; координаты не привязаны к навигационной карте. Отсутствующий
+подобъект не заменяется нулевым; нулевые скаляры внутри имеющегося
+сообщения являются стандартными значениями proto3.
+Если кадры приходят, но не декодируются, сохраните ZIP через окно:
+он содержит исходные сообщения и отметки времени приёма (до 10 кадров,
+32 МиБ). Отчёты старше 3 секунд скрываются, это порог интерфейса,
+не критерий безопасности. Для фактического движения этот канал не используется.
