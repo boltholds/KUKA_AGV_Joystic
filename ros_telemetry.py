@@ -11,7 +11,8 @@ from ros_telemetry_bridge import PREFIX, TOPICS
 
 DEFAULT_NS = "/nsid_9c_04_b6_38_05_87"
 STALE_SECONDS = {"status": 5, "base_control_status": 5, "battery": 15,
-                 "localizer_pose": 5, "app_running_status": 10}
+                 "localizer_pose": 5, "app_running_status": 10,
+                 "KeyPartStatus": 20, "keypart": 20, "camera": 20}
 MAX_LINE = 512_000
 
 
@@ -210,8 +211,10 @@ def summary(records, now, display):
         lines.append(f"{kind}: {marker} · sample received {age:.1f}s ago")
         if kind == "status" and data.get("localizer_normal") is not True:
             lines.append("  Position not localized — do not use for navigation.")
-        for label, key, unit in fields[kind]:
+        for label, key, unit in fields.get(kind, []):
             lines.append(f"  {label}: {display(data.get(key), unit)}")
+        if kind in ("KeyPartStatus", "keypart", "camera"):
+            lines.append("  Latest report only; see equipment status for per-device data.")
         if kind == "battery":
             # Keep vendor field names until the exact firmware schema is verified.
             for key, value in data.items():
