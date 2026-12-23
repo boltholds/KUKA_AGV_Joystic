@@ -8,6 +8,7 @@ from tkinter import ttk
 
 # Labels and levels confirmed in the robot's English screen/i18n XML.
 KUKA_ERRORS = {
+    0x8201: (1, "Недостоверная локализация SLAM (Current pose not credible)"),
     0x860C: (2, "Ошибка оборудования SSD PCIe"),
     0x860D: (2, "Ошибка оборудования Wi-Fi PCIe"),
     0x860E: (2, "Ошибка оборудования нижней камеры"),
@@ -27,6 +28,12 @@ BASE_FLAGS = {
     "controller_offline": "Контроллер не на связи",
 }
 VDA_LEVELS = {"WARNING": "Предупреждение", "FATAL": "Критический (FATAL)"}
+
+# Diagnostic policy only. Never used as a motion permit or an error mask.
+SLAM_POSE_ERROR = 0x8201
+SLAM_POSE_POLICY = ("Офлайн-планирование и просмотр сканов доступны. "
+                    "Реальное движение: требования preflight не изменены; "
+                    "штатный режим первичной картографии не подтверждён.")
 
 
 @dataclass(frozen=True)
@@ -49,6 +56,8 @@ def kuka_code(source, value):
     if not valid_code(value) or value == 0:
         return None
     level, description = KUKA_ERRORS.get(value, (None, "Неизвестный код: требуется словарь KUKA"))
+    if value == SLAM_POSE_ERROR:
+        description += ". " + SLAM_POSE_POLICY
     return Diagnostic(source, code_text(value), str(level) if level is not None else "неизвестен", description)
 
 
