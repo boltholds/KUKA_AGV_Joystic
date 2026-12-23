@@ -241,3 +241,23 @@ work-mode selector. ConnectApp request_cmd 1/2 means connect/disconnect and its
 result only acknowledges receipt; it is not assumed to change work mode.
 Use only the approved local KUKA mode selector after
 checking commissioning conditions. No automatic orders are sent.
+
+## Offline frontier exploration preview
+
+In **Saved map**, place the manual robot reference and select **Plan exploration
+(offline)**. Blue marks the candidate centerline and viewpoint; purple marks
+the associated free/unknown boundary. The algorithm searches through exact
+white pixels only, treats gray 128 as unknown, and blocks all other shades and
+the map exterior. It uses a conservative square around the chassis
+circumscribed circle plus a 0.10 m illustrative buffer. This buffer is not
+a safety clearance or stopping-distance estimate. The observed percentage is
+the proportion of exact white and black pixels in this raster, not room coverage.
+
+The planner uses four-connected reachability and prefers a reachable viewpoint
+near a boundary. It reports when the footprint is not fully within known free
+space or no candidate is reachable. It is not a visibility model, motion
+planner, or collision certification. The preview is never exported as mission
+points or sent to VDA/ROS. A new reference position invalidates the plan.
+Actual autonomous mapping needs a verified live occupancy raster and mapper pose
+in a common frame, approved navigation integration, and validated protective
+functions on the real vehicle. The offline preview does not enable movement.
