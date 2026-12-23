@@ -133,14 +133,36 @@ class OccupancyMap:
         return cls(mid.strip(),tuple(runs))
 
 
+# Device dimensions from the supplied 600i-3-D ApplicationModuleConfig.xml.
+# Visual chassis extent only: no payload, safety field or collision clearance.
+AGV_LENGTH_M = .980
+AGV_WIDTH_M = .650
+
+
 class AgvIcon:
-    """Render the checked-in SVG primitives, with no Cairo/native dependency."""
+    """Render a stylized chassis inside its metric, centre-anchored extent."""
+    length_m = AGV_LENGTH_M
+    width_m = AGV_WIDTH_M
     def __init__(self):
         root=ET.parse(Path(__file__).with_name("assets")/"agv_top.svg").getroot()
         self.shapes=[(node.tag.rsplit("}",1)[-1],node.attrib) for node in root]
+        self.svg_x, self.svg_y, self.svg_w, self.svg_h = map(float, root.attrib["viewBox"].split())
 
-    def draw(self, canvas, x,y, scale=.8):
-        def p(px,py): return x+(px-40)*scale,y+(py-53)*scale
+    def bounds(self, x, y, pixels_per_meter):
+        """Chassis-aligned bounding rectangle, in screen pixels."""
+        if not math.isfinite(pixels_per_meter) or pixels_per_meter <= 0:
+            raise ValueError("Invalid map scale")
+        half_w = self.width_m * pixels_per_meter / 2
+        half_l = self.length_m * pixels_per_meter / 2
+        return x-half_w, y-half_l, x+half_w, y+half_l
+
+    def draw(self, canvas, x, y, pixels_per_meter=100.):
+        x0,y0,x1,y1 = self.bounds(x,y,pixels_per_meter)
+        # Exact metric exterior; the artwork is normalized to this extent.
+        canvas.create_rectangle(x0,y0,x1,y1,fill="#060b11",outline="#516578",
+                                tags=("agv_chassis_extent",))
+        sx,sy=(x1-x0)/self.svg_w,(y1-y0)/self.svg_h
+        def p(px,py): return x0+(px-self.svg_x)*sx,y0+(py-self.svg_y)*sy
         for tag,a in self.shapes:
             color=a.get("fill",""); outline=a.get("stroke","")
             if tag=="rect":

@@ -67,7 +67,12 @@ unchanged by the cockpit redesign.
 
 The robot stays upright at screen centre. The viewport applies the inverse
 reported heading and position to all world coordinates. The SVG icon is a
-stylized top view, not a dimensionally accurate CAD model. The real trajectory
+stylized top view fitted inside the 980 × 650 mm chassis extent from the
+supplied KUKA configuration. Both the localized and provisional robot-up
+point-cloud views scale it in pixels per metre with the grid and zoom.
+The schematic assumes the reported pose is the chassis centre; the outline
+is not a CAD collision model, payload footprint or safety field. The
+unregistered raster views deliberately show no localized robot. The real trajectory
 comes from fresh localized RobotStatus samples (agv_x/y/h); no extrapolation
 or simulated movement is used. If localization or map ID becomes unavailable,
 the map freezes with an explicit label. On map/target changes, drafts and

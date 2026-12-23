@@ -982,9 +982,9 @@ class App:
         for i in range(math.floor(ymin/spacing),math.ceil(ymax/spacing)+1):
             c.create_line(*view.screen(xmin,i*spacing),*view.screen(xmax,i*spacing),fill="#253645")
         # The icon marks the inferred preview origin/heading, not a verified pose.
-        self.agv_icon.draw(c,width/2,height/2,.8)
+        self.agv_icon.draw(c,width/2,height/2,view.scale)
         c.create_text(12,12,anchor="nw",fill="#f3b568",
-                      text="SLAM PREVIEW  ·  "+str(spacing)+" m grid")
+                      text="SLAM PREVIEW  ·  "+str(spacing)+" m grid · 980 × 650 mm body")
         c.create_text(12,height-12,anchor="sw",fill=self.fg,
                       text="Mapper-local XY · provisional robot-up alignment")
 
@@ -1036,13 +1036,13 @@ class App:
             x,y=view.screen(*p)
             c.create_oval(x-10,y-10,x+10,y+10,fill="#f3b568",outline="")
             c.create_text(x,y,text=str(i),fill="#111e29",font=("Segoe UI",9,"bold"))
-        self.agv_icon.draw(c,W/2,H/2,.8)
-        c.create_text(12,12,anchor="nw",fill="#a9bac9",text="ROBOT UP  ·  "+str(spacing)+" m grid")
+        self.agv_icon.draw(c,W/2,H/2,view.scale)
+        c.create_text(12,12,anchor="nw",fill="#a9bac9",text="ROBOT UP  ·  "+str(spacing)+" m grid · 980 × 650 mm body")
         if state.pose is not None:
             x,y,a=state.pose
             c.create_text(12,H-12,anchor="sw",fill=self.fg,text=f"x {x:.3f} m   y {y:.3f} m   yaw {math.degrees(a):.1f}°")
         else:
-            c.create_text(W/2,H/2+57,text="No map position",fill="#a9bac9")
+            c.create_text(W/2,H-12,text="No map position · schematic centre",fill="#a9bac9")
     
     def tick(self):
         now=time.monotonic()

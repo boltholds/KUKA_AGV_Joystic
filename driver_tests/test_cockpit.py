@@ -58,13 +58,33 @@ class CockpitTests(unittest.TestCase):
     def test_svg_draws_centered_icon(self):
         canvas=Mock()
         icon=AgvIcon()
-        icon.draw(canvas,100,100,1.)
+        icon.draw(canvas,100,100,100.)
         self.assertGreater(canvas.create_polygon.call_count,0)
         self.assertGreater(canvas.create_oval.call_count,0)
         for call in canvas.create_oval.call_args_list:
             x1,y1,x2,y2=call.args
             self.assertGreater(x2,x1)
             self.assertGreater(y2,y1)
+
+    def test_icon_width_length_follow_viewport_metric_scale(self):
+        icon=AgvIcon()
+        for scale in (15., 35., 100., 500.):
+            for yaw in (0., .7, math.pi):
+                view=Viewport((1.,2.,yaw),800,600,scale)
+                cx,cy=view.screen(1.,2.)
+                canvas=Mock()
+                icon.draw(canvas,cx,cy,view.scale)
+                rect=canvas.create_rectangle.call_args_list[0]
+                self.assertEqual(rect.kwargs["tags"],("agv_chassis_extent",))
+                x0,y0,x1,y1=rect.args
+                self.assertAlmostEqual(x1-x0,.65*scale)
+                self.assertAlmostEqual(y1-y0,.98*scale)
+                self.assertAlmostEqual((x0+x1)/2,cx)
+                self.assertAlmostEqual((y0+y1)/2,cy)
+                self.assertAlmostEqual(math.dist(view.world(x0,cy),view.world(x1,cy)),.65)
+                self.assertAlmostEqual(math.dist(view.world(cx,y0),view.world(cx,y1)),.98)
+        with self.assertRaises(ValueError):
+            icon.bounds(0,0,0)
 
     def test_dashboard_stale_unknown_and_reset(self):
         dash=Dashboard()
