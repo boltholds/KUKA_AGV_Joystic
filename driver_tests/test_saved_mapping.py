@@ -1,10 +1,11 @@
 import json
+import math
 from pathlib import Path
 import tempfile
 import unittest
 from mapping_preview import PREFIX, decode_preview, grayscale_ppm
 from nng_mapping import MappingReader
-from saved_map import SavedMap, read_pgm
+from saved_map import SavedMap, read_pgm, reference_geometry
 from test_mapping_preview import record, floating, sample
 
 def grid_sample(pixels=b"\x00\x80\xff\x80"):
@@ -58,6 +59,23 @@ class SavedMappingTests(unittest.TestCase):
             with self.assertRaises(ValueError): m.coordinates(2,0)
             (root/"room.pgm").write_bytes(b"P5\n2 2\n255\n\x00")
             with self.assertRaises(ValueError): SavedMap.load(yaml)
+
+    def test_manual_reference_is_metric_at_resize_and_rotation(self):
+        m=SavedMap("lab",310,316,.05,(0.,0.,0.),bytes(310*316))
+        for geom in ((10.,20.,620.,632.),(30.,40.,310.,316.),(25.,15.,930.,947.)):
+            sx=geom[2]/(310*.05)
+            sy=geom[3]/(316*.05)
+            for yaw in (0,15,90,180):
+                corners,center,front=reference_geometry(m,geom,100,150,yaw)
+                def dist(a,b): return math.hypot((a[0]-b[0])/sx,(a[1]-b[1])/sy)
+                self.assertAlmostEqual(dist(corners[0],corners[1]),.65)
+                self.assertAlmostEqual(dist(corners[1],corners[2]),.98)
+                self.assertAlmostEqual(dist(center,front),.49)
+                self.assertAlmostEqual((corners[0][0]+corners[2][0])/2,center[0])
+                self.assertAlmostEqual((corners[0][1]+corners[2][1])/2,center[1])
+            self.assertLess(reference_geometry(m,geom,100,150,0)[2][1],
+                            reference_geometry(m,geom,100,150,0)[1][1])
+        self.assertNotIn("reference",m.draft([(1,1)]))
 
     def test_raster_order(self):
         ppm,w,h=grayscale_ppm(bytes([0,128,255,42]),2,2,2,2)

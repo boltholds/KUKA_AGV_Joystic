@@ -110,7 +110,11 @@ not moving-frame registration or an occupancy map.
 **Map → Open saved KUKA map (YAML/PGM)…** opens an offline grayscale raster
 from a flat OEM YAML and sibling P5 PGM. Extract the map archive into a
 directory, then select the YAML. Click to mark local draft points; undo/clear
-and export a separate unregistered preview JSON. It cannot be imported as a
+and export a separate unregistered preview JSON. Use **Place robot reference**
+and click the image to place a manual 980 × 650 mm chassis mockup; rotate with
+the ±15° buttons (image-up reference heading). Its metric size follows the
+raster scale/resizing and the 1 m ruler. The mockup is not a localized pose,
+a clearance check or included in exported routes. It cannot be imported as a
 VDA mission and no robot pose or map ID is inferred from the filename.
 
 The SLAM layer is prepared for an occupancy-grid adapter. Use **Map → Import occupancy map**

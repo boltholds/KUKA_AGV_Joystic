@@ -8,6 +8,7 @@ import json
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from mapping_preview import grayscale_ppm
+from map_view import AGV_LENGTH_M, AGV_WIDTH_M
 
 MAX_PIXELS = 4_000_000
 
@@ -97,9 +98,29 @@ class SavedMap:
                               "pixel_value":self.pixels[r*self.width+c]} for c,r in points]}
 
 
+def reference_geometry(model, geometry, col, row, heading_deg):
+    """Project a manually placed chassis in image coordinates, 0° = image up."""
+    x,y,w,h = geometry
+    if not (0 <= col < model.width and 0 <= row < model.height
+            and w > 0 and h > 0 and math.isfinite(heading_deg)):
+        raise ValueError("Invalid reference pose")
+    sx,sy = w/(model.width*model.resolution),h/(model.height*model.resolution)
+    cx,cy = x+(col+.5)*w/model.width,y+(row+.5)*h/model.height
+    angle = math.radians(heading_deg)
+    c,s = math.cos(angle),math.sin(angle)
+    def project(right, forward):
+        return cx+(right*c+forward*s)*sx,cy+(right*s-forward*c)*sy
+    hw,hl = AGV_WIDTH_M/2,AGV_LENGTH_M/2
+    corners = tuple(project(r,f) for r,f in ((-hw,hl),(hw,hl),(hw,-hl),(-hw,-hl)))
+    return corners,(cx,cy),project(0,hl)
+
+
 class SavedMapDialog:
     def __init__(self, app, model):
         self.model, self.points = model, []
+        self.reference = None
+        self.reference_heading = 0
+        self.place_reference = tk.BooleanVar(master=app.root,value=False)
         self.window = tk.Toplevel(app.root)
         self.window.title("KUKA | Saved map — offline")
         self.window.geometry("900x700")
@@ -114,6 +135,14 @@ class SavedMapDialog:
         bar.pack(fill="x", padx=8,pady=8)
         for label, fn in (("Undo point",self.undo),("Clear",self.clear),("Export offline draft…",self.save),("Close",self.window.destroy)):
             ttk.Button(bar,text=label,command=fn).pack(side="left",padx=3)
+        reference_bar=ttk.Frame(self.window)
+        reference_bar.pack(fill="x",padx=8,pady=(0,4))
+        ttk.Checkbutton(reference_bar,text="Place robot reference",variable=self.place_reference,
+                        command=self.reference_mode).pack(side="left",padx=3)
+        ttk.Button(reference_bar,text="Rotate −15°",command=lambda:self.rotate_reference(-15)).pack(side="left",padx=3)
+        ttk.Button(reference_bar,text="Rotate +15°",command=lambda:self.rotate_reference(15)).pack(side="left",padx=3)
+        ttk.Button(reference_bar,text="Hide robot",command=self.hide_reference).pack(side="left",padx=3)
+        ttk.Label(reference_bar,text="980 × 650 mm · manual mockup").pack(side="left",padx=6)
         self.status = tk.StringVar(value="Click to mark draft points; no clearance checks or dispatch.")
         ttk.Label(self.window,textvariable=self.status).pack(pady=3)
         self.geometry = None
@@ -126,6 +155,21 @@ class SavedMapDialog:
         self.geometry = x,y,iw,ih
         self.canvas.delete("all")
         self.canvas.create_image(x,y,image=self.photo,anchor="nw")
+        if self.reference is not None:
+            corners,center,front=reference_geometry(self.model,self.geometry,*self.reference,self.reference_heading)
+            self.canvas.create_polygon(*[v for p in corners for v in p],fill="#364e60",
+                               outline="#65d6b1",width=2)
+            self.canvas.create_line(*center,*front,fill="#f3b568",width=2,arrow="last")
+            # Label denotes a mockup, not the live robot.
+            self.canvas.create_text(center[0],max(p[1] for p in corners)+10,
+                                    text="REF",fill="#65d6b1",font=("Segoe UI",8,"bold"))
+        scale=iw/(self.model.width*self.model.resolution)
+        if iw>=scale+20 and ih>=35:
+            ax,ay=x+10,y+ih-15
+            self.canvas.create_line(ax,ay,ax+scale,ay,fill="#65d6b1",width=2)
+            self.canvas.create_line(ax,ay-3,ax,ay+3,fill="#65d6b1")
+            self.canvas.create_line(ax+scale,ay-3,ax+scale,ay+3,fill="#65d6b1")
+            self.canvas.create_text(ax+scale/2,ay-7,anchor="s",text="1 m",fill="#65d6b1")
         pts = [(x+(c+.5)*iw/self.model.width, y+(r+.5)*ih/self.model.height) for c,r in self.points]
         if len(pts)>1:
             self.canvas.create_line(*[v for p in pts for v in p],fill="#f3b568",dash=(4,4),width=2)
@@ -134,13 +178,42 @@ class SavedMapDialog:
             self.canvas.create_text(px,py,text=str(i),fill="#111e29")
 
     def click(self,event):
-        if not self.geometry or len(self.points)>=100: return
+        if not self.geometry: return
         x,y,w,h = self.geometry
         if not (x<=event.x<x+w and y<=event.y<y+h): return
         c,r=int((event.x-x)*self.model.width/w),int((event.y-y)*self.model.height/h)
+        if self.place_reference.get():
+            self.reference=(c,r)
+            self.place_reference.set(False)
+            self.reference_status()
+            self.draw()
+            return
+        if len(self.points)>=100: return
         self.points.append((c,r))
         px,py = self.model.coordinates(c,r)
         self.status.set(f"Draft {len(self.points)}: x={px:.3f}, y={py:.3f} · pixel={self.model.pixels[r*self.model.width+c]} · unregistered")
+        self.draw()
+
+    def reference_mode(self):
+        self.status.set("Click to place manual robot reference (not actual localization)." if self.place_reference.get()
+                        else "Click to mark draft points; no clearance checks or dispatch.")
+
+    def reference_status(self):
+        if self.reference is not None:
+            self.status.set(f"Manual reference · 980 × 650 mm · {self.reference_heading}° from image up · not localized")
+
+    def rotate_reference(self, delta):
+        if self.reference is None:
+            self.status.set("Place robot reference first.")
+            return
+        self.reference_heading=(self.reference_heading+delta)%360
+        self.reference_status()
+        self.draw()
+
+    def hide_reference(self):
+        self.reference=None
+        self.place_reference.set(False)
+        self.status.set("Robot reference hidden. Click to mark draft points.")
         self.draw()
 
     def undo(self):
