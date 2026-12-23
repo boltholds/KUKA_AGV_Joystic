@@ -13,6 +13,7 @@ from dashboard import Dashboard
 from nng_mapping import MappingReader, write_capture
 from mapping_preview import preview_ppm
 from mapping_panel import MappingDialog
+from mission_panel import MissionDialog
 from focus_guard import safe_focus_get, physical_hold, physical_hold_state, continuous_supported
 from ros_telemetry import SSHReader, TOPICS as ROS_TOPICS, summary as ros_summary
 from connection_settings import ConnectionSettings, load_connection_settings
@@ -166,6 +167,7 @@ class App:
         self.nng_status = tk.StringVar(value="NNG mapping: disconnected")
         self.bench_dialog = None
         self.mapping_dialog = None
+        self.mission_dialog = None
         self.mapping_stopped = None
         self.real_session = MainBenchSession()
         self.combined_armed=False
@@ -211,6 +213,10 @@ class App:
         map_menu.add_command(label="Export draft waypoints…",command=self.export_waypoints)
         map_menu.add_command(label="Clear draft waypoints",command=self.clear_waypoints)
         menu.add_cascade(label="Map",menu=map_menu)
+        mission_menu=tk.Menu(menu,tearoff=False)
+        mission_menu.add_command(label="Route & lift tasks…",command=self.open_mission)
+        mission_menu.add_command(label="Native SLAM mapping…",command=self.open_mapping)
+        menu.add_cascade(label="VDA 5050",menu=mission_menu)
         root.config(menu=menu)
         top=tk.Frame(root,bg=self.bg)
         top.pack(fill="x",padx=18,pady=(12,8))
@@ -501,6 +507,18 @@ class App:
                 from pathlib import Path
                 Path(path).write_text(json.dumps({"map_id":self.map_state.map_id,"draft":True,"waypoints":[{"x":x,"y":y} for x,y in self.map_state.waypoints]},indent=2),encoding="utf-8")
             except OSError as exc: messagebox.showerror("Export",str(exc),parent=self.root)
+
+    def open_mission(self):
+        dialog=self.mission_dialog
+        if dialog and dialog.window.winfo_exists():
+            dialog.window.lift()
+            return
+        if self.real_session.busy or (self.bench_dialog and self.bench_dialog.window.winfo_exists()) or (self.mapping_dialog and self.mapping_dialog.window.winfo_exists()):
+            messagebox.showinfo("VDA mission","Finish and close the bench or mapping session first.",parent=self.root)
+            return
+        self.clear_input()
+        self.real_verified.set(False)
+        self.mission_dialog=MissionDialog(self)
 
     def open_mapping(self):
         dialog=self.mapping_dialog

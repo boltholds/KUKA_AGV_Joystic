@@ -162,3 +162,35 @@ control leases and guards, viewport transformations, occupancy-map validation,
 local draft isolation and stale telemetry. Legacy isolated simulator modules
 remain as offline regression-test fixtures; they are not instantiated by the
 desktop app. Real hardware and Windows Tk rendering require separate testing.
+
+## VDA 5050 mission preparation
+
+**VDA 5050 → Route & lift tasks…** opens the local mission editor. In a
+verified localized map frame, click the desired points and then choose
+**Use map points**. Alternatively enter explicitly measured map coordinates
+for an offline draft. Select a visit, choose Transit, Lift up or Lift down,
+and press Update. Repeat transit appends a previously selected point without
+repeating its lift intent; reorder visits to return through junctions.
+Save/Open mission draft preserves the map ID, point IDs and visit order.
+Even/odd sequence IDs prepare node/edge ordering, but the JSON is a custom
+local draft format, not a publishable VDA 5050 order.
+
+The second tab shows the connection, current VDA state/map ID and exactly
+the advertised factsheet actions (including scopes and parameters). Export
+VDA reports saves the received evidence, including retained status and sample
+age. Broker connection alone does not establish that the AGV is online.
+A retained report is not evidence of live state.
+
+**VDA 5050 → Native SLAM mapping…** opens the existing native KUKA mapping
+panel. VDA map-management actions concern prepared maps; they are not a
+standard interface to start lidar SLAM recording. Continue mapping via the
+native panel and NNG preview. The SLAM preview is provisional and cannot
+be used as route coordinates.
+
+No action names or parameters are guessed: VDA pick/drop actions can have
+vendor- and station-dependent behavior; they are not automatically equivalent
+to LoadTray. No map activation, VDA order publish, automatic lift or driving
+is enabled by this release. Before adding dispatch, verify a generated and
+registered map, matching ROS/VDA frame and graph, firmware action capabilities,
+correct lift semantics, position accuracy, safety integration and independent
+stop behavior. Existing manual bench controls remain separate.
