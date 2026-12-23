@@ -1,0 +1,240 @@
+"""Read-only, Russian diagnostic presentation; not a safety assessment."""
+from collections import deque
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import math
+import tkinter as tk
+from tkinter import ttk
+
+# Labels and levels confirmed in the robot's English screen/i18n XML.
+KUKA_ERRORS = {
+    0x860C: (2, "Ошибка оборудования SSD PCIe"),
+    0x860D: (2, "Ошибка оборудования Wi-Fi PCIe"),
+    0x860E: (2, "Ошибка оборудования нижней камеры"),
+    0x860F: (2, "Ошибка оборудования верхней камеры"),
+    0x8610: (2, "Аппаратная ошибка камеры Visual SLAM (VSLAM)"),
+    0x8670: (0, "Чрезмерная загрузка процессора"),
+    0x8671: (0, "Перегрев процессора"),
+    0x8672: (0, "Чрезмерное использование оперативной памяти"),
+    0x8673: (2, "Недостаточно места в памяти устройства"),
+    0x8674: (0, "Ошибка синхронизации времени NTP"),
+}
+BASE_FLAGS = {
+    "config_fault": "Ошибка конфигурации базового контроллера",
+    "odom_timeout": "Тайм-аут одометрии",
+    "controller_status_timeout": "Тайм-аут состояния контроллера",
+    "timesync_fault": "Ошибка синхронизации времени контроллера",
+    "controller_offline": "Контроллер не на связи",
+}
+VDA_LEVELS = {"WARNING": "Предупреждение", "FATAL": "Критический (FATAL)"}
+
+
+@dataclass(frozen=True)
+class Diagnostic:
+    source: str
+    code: str
+    level: str
+    description: str
+
+
+def valid_code(value):
+    return type(value) is int and 0 <= value <= 0xFFFFFFFF
+
+
+def code_text(value):
+    return f"0x{value:04X} ({value})" if valid_code(value) else "нет данных"
+
+
+def kuka_code(source, value):
+    if not valid_code(value) or value == 0:
+        return None
+    level, description = KUKA_ERRORS.get(value, (None, "Неизвестный код: требуется словарь KUKA"))
+    return Diagnostic(source, code_text(value), str(level) if level is not None else "неизвестен", description)
+
+
+def status_rows(data):
+    rows = []
+    for field in ("raw_error_code", "error_code"):
+        row = kuka_code("ROS /status · " + field, data.get(field))
+        if row:
+            rows.append(row)
+    value = data.get("error_type")
+    if valid_code(value) and value:
+        rows.append(Diagnostic("ROS /status · error_type", code_text(value), "не расшифрован",
+                               "Тип ошибки контроллера; значение сохраняется без интерпретации"))
+    if data.get("localizer_normal") is False:
+        rows.append(Diagnostic("ROS /status · localizer_normal", "false", "состояние",
+                               "Локализация не в норме"))
+    return rows
+
+
+def base_rows(data):
+    rows = []
+    value = data.get("error_code")
+    if valid_code(value) and value:
+        rows.append(Diagnostic("ROS /base_control_status", code_text(value),
+                               str(data.get("error_type", "неизвестен")), "Маска ошибок базового контроллера"))
+    for field, description in BASE_FLAGS.items():
+        if data.get(field) is True:
+            rows.append(Diagnostic("ROS /base_control_status", field, "состояние", description))
+    return rows
+
+
+def app_rows(data):
+    values = data.get("error_code")
+    if not isinstance(values, (list, tuple)):
+        return []
+    return [row for value in dict.fromkeys(v for v in values if valid_code(v))
+            if (row := kuka_code("ROS /app_running_status", value))]
+
+
+def vda_rows(data):
+    values = data.get("errors")
+    if not isinstance(values, list):
+        return []
+    rows = []
+    for item in values[:200]:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("errorType", "неизвестен"))[:200]
+        level = str(item.get("errorLevel", "неизвестен"))[:80]
+        description = str(item.get("errorDescription") or "")[:500]
+        rows.append(Diagnostic("VDA 5050 /state", kind, VDA_LEVELS.get(level, level),
+                               "Сообщение VDA 5050" + (": " + description if description else " (описание отсутствует)")))
+    return rows
+
+
+def source_age(received, now, limit):
+    if type(received) not in (int, float) or not math.isfinite(received) or received > now:
+        return "актуальность не подтверждена", False
+    age = now - received
+    return (("данные устарели" if age > limit else "получено") + f" {age:.1f} с назад", age <= limit)
+
+
+def vda_age(data, retained, received, now, wall_now):
+    label, fresh = source_age(received, now, 75)
+    if retained:
+        return label + " · сохранённое MQTT-сообщение", False
+    try:
+        stamp = datetime.fromisoformat(data["timestamp"].replace("Z", "+00:00"))
+        age = (wall_now - stamp).total_seconds()
+        if not -10 <= age <= 75:
+            return label + " · время источника неактуально", False
+    except (KeyError, AttributeError, ValueError, TypeError, OverflowError):
+        return label + " · время источника не проверено", False
+    return label, fresh
+
+
+def diagnostic_report(ros, mqtt, now, wall_now):
+    result = []
+    for topic, limit, build in (("status", 2, status_rows), ("base_control_status", 5, base_rows),
+                                ("app_running_status", 10, app_rows)):
+        record = ros.get(topic)
+        if record is None:
+            result.append((f"ROS /{topic}: нет данных", []))
+            continue
+        data, received = record
+        label, fresh = source_age(received, now, limit)
+        entries = build(data)
+        if fresh and not entries:
+            label += " · ненулевые известные поля ошибок не обнаружены"
+        if topic == "status":
+            label += " · raw_error_code: " + code_text(data.get("raw_error_code"))
+            label += " · error_code: " + code_text(data.get("error_code"))
+        result.append((f"ROS /{topic}: {label}", entries))
+    record = mqtt.get("state")
+    if record is None:
+        result.append(("VDA 5050 /state: нет данных", []))
+    else:
+        data, retained, received = record
+        label, _ = vda_age(data, retained, received, now, wall_now)
+        result.append(("VDA 5050 /state: " + label, vda_rows(data)))
+    return result
+
+
+class ErrorHistory:
+    """Bounded history of changes in observed raw/processed ROS error codes."""
+    def __init__(self):
+        self.entries = deque(maxlen=200)
+        self.previous = {}
+
+    def reset(self):
+        self.entries.clear()
+        self.previous.clear()
+
+    def observe(self, data, now):
+        for field in ("raw_error_code", "error_code", "error_type"):
+            value = data.get(field)
+            if not valid_code(value):
+                continue
+            if value != self.previous.get(field):
+                self.previous[field] = value
+                if value:
+                    row = (Diagnostic("ROS /status · error_type", code_text(value),
+                                      "не расшифрован", "Тип ошибки контроллера")
+                           if field == "error_type" else kuka_code("ROS /status · " + field, value))
+                    self.entries.append((now, row))
+                # Zero is not evidence that an earlier fault is resolved.
+
+
+class RobotErrorsDialog:
+    def __init__(self, app):
+        self.app = app
+        self.window = tk.Toplevel(app.root)
+        self.window.title("KUKA | Ошибки робота")
+        self.window.geometry("900x550")
+        self.window.minsize(630, 400)
+        body = ttk.Frame(self.window, padding=12)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Ошибки и диагностика робота", font=("Segoe UI", 15, "bold")).pack(anchor="w")
+        ttk.Label(body, text="Только телеметрия. Уровни KUKA показаны как в словаре; окно не подтверждает безопасность.",
+                  wraplength=800).pack(anchor="w", pady=(4, 10))
+        tabs = ttk.Notebook(body)
+        tabs.pack(fill="both", expand=True)
+        self.current = self._text_tab(tabs, "Текущие сообщения")
+        self.history = self._text_tab(tabs, "Наблюдавшиеся коды ROS")
+        bar = ttk.Frame(body)
+        bar.pack(fill="x", pady=(8, 0))
+        ttk.Button(bar, text="Копировать отчёт", command=self.copy).pack(side="left")
+        ttk.Button(bar, text="Закрыть", command=self.window.destroy).pack(side="right")
+        self.last = {}
+
+    def _text_tab(self, tabs, label):
+        frame = ttk.Frame(tabs)
+        tabs.add(frame, text=label)
+        scroll = ttk.Scrollbar(frame)
+        scroll.pack(side="right", fill="y")
+        view = tk.Text(frame, wrap="word", font=("Segoe UI", 10), padx=12, pady=10,
+                       state="disabled", yscrollcommand=scroll.set)
+        view.pack(fill="both", expand=True)
+        scroll.config(command=view.yview)
+        return view
+
+    def _replace(self, view, text):
+        if self.last.get(view) == text:
+            return
+        pos = view.yview()[0]
+        view.configure(state="normal")
+        view.delete("1.0", "end")
+        view.insert("1.0", text)
+        view.configure(state="disabled")
+        view.yview_moveto(pos)
+        self.last[view] = text
+
+    def update(self, now):
+        groups = diagnostic_report(self.app.ros_messages, self.app.messages, now, datetime.now(timezone.utc))
+        lines = []
+        for heading, rows in groups:
+            lines.append(heading)
+            for row in rows:
+                lines.append(f"  {row.code} · уровень: {row.level}\n  {row.source}\n  {row.description}")
+            lines.append("")
+        self._replace(self.current, "\n".join(lines))
+        history = [f"{max(0, now - t):.0f} с назад · {row.code} · {row.source}\n{row.description}\n"
+                   for t, row in reversed(self.app.error_history.entries)]
+        self._replace(self.history, "История наблюдений текущего ROS-подключения; не подтверждает устранение ошибок.\n\n"
+                      + ("\n".join(history) if history else "Ненулевые коды пока не наблюдались."))
+
+    def copy(self):
+        self.window.clipboard_clear()
+        self.window.clipboard_append(self.current.get("1.0", "end-1c") + "\n\n" + self.history.get("1.0", "end-1c"))
