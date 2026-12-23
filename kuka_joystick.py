@@ -169,6 +169,7 @@ class App:
         self.online_mapping_dialog=None
         self.guided_mapping_dialog=None
         self.rcm_state_dialog=None
+        self.readiness_dialog=None
         self.preview_scale=35.
         self.preview_image=None
         self.diagnostics=None
@@ -222,6 +223,7 @@ class App:
         file_menu.add_command(label="Ошибки робота…",command=self.open_robot_errors)
         file_menu.add_command(label="Состояние оборудования…",command=self.open_equipment_status)
         file_menu.add_command(label="Штатное состояние RCM…",command=self.open_rcm_state)
+        file_menu.add_command(label="Готовность и согласование SLAM…",command=self.open_readiness)
         file_menu.add_command(label="Sensor Fusion (offline)…",command=self.open_sensor_fusion)
         file_menu.add_separator()
         file_menu.add_command(label="Exit",command=self.close)
@@ -475,6 +477,25 @@ class App:
     def open_equipment_status(self):
         self.open_robot_errors()
         self.error_dialog.show_equipment()
+
+    def open_readiness(self):
+        dialog=self.readiness_dialog
+        if dialog and dialog.window.winfo_exists():
+            dialog.window.lift()
+            return
+        if self.real_session.busy or self.combined_armed or any(d and d.window.winfo_exists() for d in
+                (self.bench_dialog,self.mapping_dialog,self.mission_dialog,self.work_mode_dialog,
+                 self.saved_map_dialog,self.auto_mapping_dialog,self.live_exploration_dialog,
+                 self.map_manager_dialog,self.online_mapping_dialog,self.guided_mapping_dialog,self.rcm_state_dialog)):
+            messagebox.showinfo("Готовность","Закройте активные окна управления.",parent=self.root)
+            return
+        self.clear_input()
+        self.real_verified.set(False)
+        from readiness_panel import ReadinessDialog
+        try:
+            self.readiness_dialog=ReadinessDialog(self)
+        except ValueError as exc:
+            messagebox.showerror("Готовность",str(exc),parent=self.root)
 
     def open_rcm_state(self):
         dialog=self.rcm_state_dialog

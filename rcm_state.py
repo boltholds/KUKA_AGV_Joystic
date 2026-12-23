@@ -60,7 +60,7 @@ def _int32(value):
 
 def _map(data):
     v = _simple(data, (1, 2, 4, 6), (3, 5))
-    return dict(status=v.get(1, 0), progress_raw=v.get(2, 0),
+    return dict(wire_empty=not bool(v), status=v.get(1, 0), progress_raw=v.get(2, 0),
                 error_info=_string(v.get(3, b"")), type=v.get(4, 0),
                 map_name=_string(v.get(5, b"")),
                 planner_texture_mapping_status=v.get(6, 0))

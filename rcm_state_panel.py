@@ -17,6 +17,8 @@ def report_text(report):
     m = report["mapping"]
     if m is None:
         lines.append("MapStatus отсутствует")
+    elif m.get("wire_empty"):
+        lines.append("MapStatus пустой: нет явно переданных полей")
     else:
         lines += [f"Карта: {m['map_name'] or '—'}", f"Состояние: {enum(m['status'], MAP_STATES)}",
                   f"Тип: {enum(m['type'], MAP_TYPES)}", f"Прогресс (исходное число): {m['progress_raw']}",
