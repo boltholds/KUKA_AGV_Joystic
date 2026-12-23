@@ -1,5 +1,5 @@
 """Read-only planning on a frozen native mapper frame, never a navigation target."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from exploration import MAX_PLAN_CELLS, plan_frontier
 
@@ -33,7 +33,9 @@ class Snapshot:
         return math.floor(x), g.height - 1 - math.floor(y)
 
     def plan(self, reference):
-        return plan_frontier(self.grid, reference)
+        # Retain exact bytes for display; intermediate grayscale is unknown.
+        normalized = self.grid.pixels.translate(bytes(0 if i==0 else 255 if i==255 else 128 for i in range(256)))
+        return plan_frontier(replace(self.grid,pixels=normalized), reference)
 
 
 def capture_snapshot(record, now):
@@ -50,6 +52,6 @@ def capture_snapshot(record, now):
         raise ValueError("Неподдерживаемые размер, разрешение или формат растра")
     if not all(math.isfinite(v) for v in g.offset):
         raise ValueError("Некорректное смещение растра")
-    if not set(g.pixels) <= {0, 128, 255}:
+    if not set(g.pixels) & {0, 128, 255}:
         raise ValueError("Неизвестная кодировка занятости — планирование недоступно")
     return Snapshot(sequence, received, frame)

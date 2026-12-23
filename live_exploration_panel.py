@@ -92,7 +92,7 @@ class LiveExplorationDialog:
             g = s.grid
             self.meta.set(f"Снимок #{s.sequence} · {g.width} × {g.height} · {g.resolution:.4f} м/px · global_map={s.frame.global_map}\n"
                           f"offset={g.offset} · pose={s.frame.pose_hint} · timestamp={s.frame.stamp}\n"
-                          "Гипотеза: offset — нижний левый угол, строки идут сверху вниз. Не проверено.")
+                          "Гипотеза: offset — нижний левый угол, строки идут сверху вниз. Не проверено. Промежуточные оттенки: неизвестно.")
             if s.projected_pose() is not None:
                 self.pose_button.configure(state="normal")
             self.result.set("Выберите опорную точку на снимке (клик) или гипотезу позы.")

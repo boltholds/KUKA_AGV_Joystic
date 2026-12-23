@@ -296,10 +296,28 @@ Connect the existing NNG subscriber while native mapping is running, then open
 Map → Live SLAM exploration (preview). The window reports native grid-frame counts.
 Freeze a fresh grid-bearing frame (up to 3 seconds old); its raster, pose, offset and
 source timestamp remain together. Point-only frames are not treated as occupancy.
-Only a raw raster with values 0/128/255 and at most 250,000 cells is accepted.
+Only a bounded raw grayscale raster with at least one 0/128/255 cell and at most
+250,000 cells is accepted. Intermediate shades are unknown for planning.
 Click a reference pixel or select the **unverified** projection hypothesis (offset
 as lower-left corner, rows top-down). Plan a known-free frontier candidate using
 the same footprint erosion as offline exploration. Results are snapshot-local
 pixels, never navigation targets. No command, map switch or actuator API is used.
 The raster coding and coordinate convention require validation with an actual
 grid-bearing capture; this is not a safety or localization check.
+
+## Map Manager (offline)
+
+Map → Map Manager opens a flat native TAR.GZ/ZIP map bundle or a YAML with
+same-stem sibling files. The manager reads PGM/YAML, optional FeatureMap XML,
+VERTEX2/ROBOTLASER70/71 records and EDGE2 endpoints from textual BIN, and checks
+JSON syntax if supplied (no vendor schema or registration is implied).
+It shows saved vertices, scan endpoints and sampled rays; a captured NNG ZIP can
+be overlaid using a translation-only hypothesis anchored to a selected vertex.
+The endpoint match is a descriptive fraction of all points within 15 cm of a
+black cell (raster-cell distance), not a localization estimate or validation.
+The scan that generated a map is not independent evidence. A manual pixel or
+saved vertex can be used to preview a frontier path; unknown and non-white
+pixels remain blocked. Intermediate grays in native live raster previews are
+preserved for display and normalized to unknown only for planning; completely
+unrecognized palettes remain rejected. No map installation, navigation dispatch,
+or robot commands are available in this window.
