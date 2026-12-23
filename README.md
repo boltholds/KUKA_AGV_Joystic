@@ -321,3 +321,29 @@ pixels remain blocked. Intermediate grays in native live raster previews are
 preserved for display and normalized to unknown only for planning; completely
 unrecognized palettes remain rejected. No map installation, navigation dispatch,
 or robot commands are available in this window.
+
+## Online Mapping (receive-only)
+
+Map → Онлайн-картография (просмотр) uses the existing NNG subscriber at
+TCP 5573. It does not start mapping, edit configuration, activate maps or
+send motion commands.
+
+- Live cloud: current mapper-local points and discrete reported pose hints;
+  optional bounded point deduplication only while the pose hint remains
+  within 5 mm / 0.005 rad of its initial anchor. Reset on gaps, pose
+  changes, reader replacement or backwards timestamps. No cross-pose fusion.
+- Native raster: exact latest fresh raster from the mapper, if present.
+  Unknown cells include intermediate gray shades. Amber pixels are
+  free/unknown boundaries, not certified reachable viewpoints.
+- Freeze a snapshot, select a manual pixel reference in the raster and
+  request a four-connected footprint-eroded frontier route (existing BFS
+  planner). No route is generated from a point-only stream.
+- Save diagnostic ZIP with original PGM bytes (if present), CSV points
+  (if present) and JSON provenance. Cloud/raster source sequences and
+  timestamps are separate, not assumed synchronized. This is not a
+  loadable navigation bundle.
+
+Live frames expire after 3 seconds. Freeze is explicitly labeled as a
+snapshot. No sensor ray origins or coordinate registration have been
+verified; scan matching, ray clearing and cross-pose probabilistic
+occupancy fusion are intentionally not enabled.
