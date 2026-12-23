@@ -373,3 +373,25 @@ there is no verified cross-frame registration. A point-only NNG
 stream cannot be used for planning. Save optional JSON with pixel
 drafts and raster hash; deliberately no executable waypoints.
 No motion commands, map switching or automatic execution.
+
+### Guided execution and live observation
+
+In Guided SLAM, choose **Симуляция**, click operator goals, and choose
+**Исполнить (симуляция)**, **Пауза** or **Шаг**. This synthetic two-room
+world adds idealized ray observations after each discrete cell step.
+It recalculates a route using the updated raster before each step.
+For goals not yet reachable, it can approach a reachable cell closer to
+the selected goal, without moving into unknown cells or choosing any
+unrequested room/frontier. If blocked or no closer point exists it waits
+for another operator decision. A repeated state or step limit also stops
+the simulation. This is a grid model, not a physical driving controller.
+
+**LIVE KUKA…** opens the receive-only online viewer without replacing
+the editor draft. Automatic layer selection displays the latest fresh
+native raster, or the current NNG cloud when no grid is available.
+Frontier highlighting defaults to off. Native rasters up to 4M pixels
+can be viewed; the 250k-cell planning limit is unchanged.
+Every grid replaces the preceding snapshot, never guessed alignment or
+free-space fusion. Movement must be performed separately via a validated
+manufacturer-supported control procedure. Neither mode emits commands
+to the KUKA chassis or starts a mapping session.

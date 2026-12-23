@@ -10,6 +10,7 @@ from tkinter import ttk, filedialog, messagebox
 from guided_mapping import (MAX_GOALS, MAX_ZONES, MAX_VERTICES, validate_raster,
                             validate_polygon, plan_guided, draft_document)
 from live_exploration import capture_snapshot
+from guided_execution import GuidedSimulation
 from map_bundle import load_bundle
 from mapping_preview import grayscale_ppm
 
@@ -40,6 +41,7 @@ class GuidedMappingDialog:
         self.result=tk.StringVar(value="Нет снимка")
         self.live=tk.StringVar()
         self.timer=None
+        self.sim=None;self.sim_timer=None;self.sim_running=False;self.sim_task=None
         ttk.Label(self.window,text="Управляемая картография",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=12,pady=(12,3))
         ttk.Label(self.window,textvariable=self.live,wraplength=1050).pack(fill="x",padx=12)
         top=ttk.Frame(self.window); top.pack(fill="x",padx=12,pady=6)
@@ -48,7 +50,18 @@ class GuidedMappingDialog:
         self.capture_button.pack(side="left",padx=5)
         self.save_button=ttk.Button(top,text="Сохранить черновик…",command=self.save,state="disabled")
         self.save_button.pack(side="left")
+        ttk.Button(top,text="Симуляция",command=self.open_simulation).pack(side="left",padx=5)
+        ttk.Button(top,text="LIVE KUKA…",command=self.open_live).pack(side="left")
         ttk.Button(top,text="Закрыть",command=self.close).pack(side="right")
+        simbar=ttk.Frame(self.window);simbar.pack(fill="x",padx=12,pady=(0,5))
+        self.run_button=ttk.Button(simbar,text="Исполнить (симуляция)",command=self.run_sim,state="disabled")
+        self.run_button.pack(side="left")
+        self.pause_button=ttk.Button(simbar,text="Пауза",command=self.pause_sim,state="disabled")
+        self.pause_button.pack(side="left",padx=5)
+        self.step_button=ttk.Button(simbar,text="Шаг",command=self.single_sim,state="disabled")
+        self.step_button.pack(side="left")
+        self.sim_info=tk.StringVar(value="Реальное исполнение не подключено")
+        ttk.Label(simbar,textvariable=self.sim_info,wraplength=550).pack(side="left",padx=10)
         ttk.Label(self.window,textvariable=self.info,wraplength=1050).pack(fill="x",padx=12)
         middle=ttk.Frame(self.window);middle.pack(fill="both",expand=True,padx=12,pady=8)
         self.canvas=tk.Canvas(middle,bg="#15212c",highlightthickness=0)
@@ -97,14 +110,17 @@ class GuidedMappingDialog:
 
     def replace_map(self,raster,source):
         validate_raster(raster)
+        self.pause_sim()
         if (self.start is not None or self.goals or self.allowed or self.forbidden or self.pending):
             if not messagebox.askyesno("Новый снимок","Привязка между снимками не подтверждена. Очистить текущую разметку?",parent=self.window):
                 return
+        self.sim=None;self.sim_task=None
         self.raster,self.source=raster,source
         self.clear()
         self.info.set(f"{source['label']} · {raster.width} × {raster.height} · {raster.resolution:.3f} м/px · НЕ ЗАРЕГИСТРИРОВАНО")
 
     def open_map(self):
+        self.pause_sim()
         path=filedialog.askopenfilename(parent=self.window,filetypes=[("KUKA карты","*.yaml *.zip *.tar.gz"),("Все файлы","*.*")])
         if not path:
             return
@@ -115,6 +131,7 @@ class GuidedMappingDialog:
             messagebox.showerror("Карта",str(exc),parent=self.window)
 
     def capture(self):
+        self.pause_sim()
         reader=self.reader()
         now=time.monotonic()
         try:
@@ -128,7 +145,12 @@ class GuidedMappingDialog:
             self.result.set(str(exc))
 
     def clear(self):
-        self.start=self.plan=None
+        self.pause_sim()
+        self.sim_task=None
+        if self.sim:
+            self.sim.status="ready"
+        self.start=self.sim.position if self.sim else None
+        self.plan=None
         self.goals.clear();self.allowed.clear();self.forbidden.clear();self.pending.clear();self.pending_kind=None
         self.mode.set("Старт")
         self.result.set("Выберите старт, затем цели и зоны." if self.raster else "Нет снимка")
@@ -136,11 +158,15 @@ class GuidedMappingDialog:
 
     def changed(self,message):
         self.plan=None
+        if self.sim:
+            self.sim_task=None
+            self.sim.status="ready"
+            self.start=self.sim.position
         self.result.set(message)
         self.render()
 
     def click(self,event):
-        if not self.raster or not self.bounds:
+        if self.sim_running or not self.raster or not self.bounds:
             return
         ox,oy,w,h=self.bounds
         if not (ox<=event.x<ox+w and oy<=event.y<oy+h):
@@ -151,6 +177,8 @@ class GuidedMappingDialog:
             self.result.set("Сначала завершите или отмените текущий полигон.")
             return
         if mode=="Старт":
+            if self.sim:
+                self.result.set("В симуляции старт соответствует текущей позе.");return
             self.start=p
         elif mode=="Цели":
             if len(self.goals)>=MAX_GOALS:
@@ -166,7 +194,7 @@ class GuidedMappingDialog:
         self.changed(f"{mode}: {p} · черновик, пиксели")
 
     def finish_polygon(self):
-        if not self.pending or not self.raster:
+        if self.sim_running or not self.pending or not self.raster:
             return
         try:
             pts=validate_polygon(self.pending,self.raster.width,self.raster.height)
@@ -177,10 +205,12 @@ class GuidedMappingDialog:
         self.changed("Зона добавлена. Проверка маршрута требуется заново.")
 
     def cancel_polygon(self):
+        if self.sim_running:return
         self.pending.clear();self.pending_kind=None
         self.changed("Рисование отменено.")
 
     def undo(self):
+        if self.sim_running:return
         if self.pending:
             self.pending.pop()
             if not self.pending:self.pending_kind=None
@@ -193,7 +223,7 @@ class GuidedMappingDialog:
         self.changed("Разметка изменена.")
 
     def calculate(self):
-        if self.raster is None or self.start is None or not self.goals or self.pending:
+        if self.sim_running or self.raster is None or self.start is None or not self.goals or self.pending:
             return
         self.plan=None
         try:
@@ -207,7 +237,7 @@ class GuidedMappingDialog:
         self.render()
 
     def save(self):
-        if self.raster is None or self.pending:
+        if self.sim_running or self.raster is None or self.pending:
             return
         path=filedialog.asksaveasfilename(parent=self.window,defaultextension=".json",filetypes=[("Guided draft JSON","*.json")])
         if not path:return
@@ -218,15 +248,104 @@ class GuidedMappingDialog:
             messagebox.showerror("Черновик",str(exc),parent=self.window)
         else:self.result.set("Черновик сохранён. Не является заданием роботу.")
 
+    def open_simulation(self):
+        self.pause_sim()
+        if self.start is not None or self.goals or self.allowed or self.forbidden or self.pending:
+            if not messagebox.askyesno("Симуляция","Открыть синтетическое помещение и очистить текущую разметку?",parent=self.window):
+                return
+        self.sim=GuidedSimulation()
+        self.sim_task=None
+        self.raster=self.sim.raster()
+        self.source={"kind":"simulation","label":"Синтетическое помещение"}
+        self.clear()
+        self.mode.set("Цели")
+        self.info.set("СИМУЛЯЦИЯ · выбирайте цели в том числе в серой области · поза и лучи синтетические")
+        self.result.set("Расставьте цели. При движении карта обновляется после каждого шага.")
+        self.render()
+
+    def open_live(self):
+        self.pause_sim()
+        from online_mapping_panel import OnlineMappingDialog
+        OnlineMappingDialog(self.window,self.reader)
+
+    def prepare_sim(self):
+        if not self.sim or not self.goals or self.pending:
+            return False
+        task=(tuple(self.goals),tuple(self.allowed),tuple(self.forbidden))
+        if self.sim_task!=task:
+            try:
+                self.sim.set_task(*task)
+            except ValueError as exc:
+                self.result.set(str(exc));return False
+            self.sim_task=task
+        return self.sim.status=="running"
+
+    def run_sim(self):
+        if self.sim_running or not self.prepare_sim():
+            return
+        self.sim_running=True
+        self.sim_tick()
+
+    def pause_sim(self):
+        self.sim_running=False
+        if self.sim_timer is not None:
+            self.window.after_cancel(self.sim_timer);self.sim_timer=None
+        if hasattr(self,"canvas"):
+            self.render()
+        elif hasattr(self,"run_button"):
+            self.sim_buttons()
+
+    def single_sim(self):
+        self.pause_sim()
+        if self.prepare_sim():
+            self.advance_sim()
+
+    def sim_tick(self):
+        self.sim_timer=None
+        if not self.sim_running:
+            return
+        self.advance_sim()
+        if self.sim.status=="running":
+            self.sim_timer=self.window.after(120,self.sim_tick)
+        else:
+            self.pause_sim()
+
+    def advance_sim(self):
+        self.sim.step()
+        self.raster=self.sim.raster()
+        self.start=self.sim.position
+        self.plan=None
+        statuses={"running":"Движение и сканирование (симуляция)","complete":"Все цели выполнены в симуляции",
+                  "pending":"Цель ожидает: нет известной позиции ближе к цели",
+                  "start_blocked":"Габарит старта заблокирован","goal_blocked":"Цель занята или запрещена",
+                  "limit":"Лимит шагов","invalid":"Нарушение инварианта симуляции"}
+        self.result.set(statuses.get(self.sim.status,self.sim.status))
+        self.render()
+
+    def sim_buttons(self):
+        enabled=bool(self.sim and self.goals and not self.pending and not self.sim_running and
+                     (self.sim_task is None or self.sim.status=="running"))
+        self.run_button.configure(state="normal" if enabled else "disabled")
+        self.step_button.configure(state="normal" if enabled else "disabled")
+        self.pause_button.configure(state="normal" if self.sim_running else "disabled")
+        if self.sim:
+            self.sim_info.set(f"СИМ · целей {self.sim.reached if self.sim_task else 0}/{len(self.goals)} · "
+                              f"изучено {self.sim.observed_percent:.1f}% · путь {self.sim.distance_m:.1f} м")
+        else:
+            self.sim_info.set("Реальное исполнение не подключено")
+
     def render(self):
+        self.sim_buttons()
         c=self.canvas;c.delete("all");self.bounds=None
-        self.plan_button.configure(state="normal" if self.raster and self.start is not None and self.goals and not self.pending else "disabled")
-        self.save_button.configure(state="normal" if self.raster and not self.pending else "disabled")
+        self.plan_button.configure(state="normal" if not self.sim_running and self.raster and self.start is not None and self.goals and not self.pending else "disabled")
+        self.save_button.configure(state="normal" if not self.sim_running and self.raster and not self.pending else "disabled")
         self.listbox.delete(0,tk.END)
         if self.start is not None:self.listbox.insert(tk.END,f"Старт: {self.start}")
         for i,p in enumerate(self.goals):
             tag=""
-            if self.plan:
+            if self.sim and self.sim_task:
+                tag=" ✓" if i<self.sim.reached else " · ожид."
+            elif self.plan:
                 tag=" ✓" if i<self.plan.reached else " · ожид."
             self.listbox.insert(tk.END,f"{i+1}: {p}{tag}")
         self.zone_info.set(f"Разрешённых: {len(self.allowed)} · запретных: {len(self.forbidden)}\nВершин в работе: {len(self.pending)}")
@@ -256,6 +375,8 @@ class GuidedMappingDialog:
                     corners.append(b)
             corners.append(path[-1])
             c.create_line(*coords(corners),fill="#ffb534",width=3)
+        if self.sim and len(self.sim.trace)>1:
+            c.create_line(*coords(self.sim.trace),fill="#189e78",width=2)
         if self.start is not None:
             x,y=center(self.start);c.create_oval(x-6,y-6,x+6,y+6,outline="#16a980",width=3)
             c.create_text(x,y-13,text="S",fill="#16a980",font=("Segoe UI",10,"bold"))
@@ -266,6 +387,7 @@ class GuidedMappingDialog:
             c.create_text(x,y,text=str(i+1),fill="#15212c",font=("Segoe UI",9,"bold"))
 
     def close(self):
+        self.pause_sim()
         if self.timer is not None:self.window.after_cancel(self.timer)
         self.window.grab_release()
         self.window.destroy()

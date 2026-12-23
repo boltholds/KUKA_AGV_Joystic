@@ -83,7 +83,7 @@ class OnlineMap:
                 self.cloud = Cloud(seq, received, frame.stamp, pose, frame.points,
                                    tuple(self._trace), len(self._points))
         try:
-            self.snapshot = capture_snapshot(grid_record if source is not None else None, now)
+            self.snapshot = capture_snapshot(grid_record if source is not None else None, now, view_only=True)
             self.grid_error = ""
         except ValueError as exc:
             self.snapshot = None

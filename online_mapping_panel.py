@@ -7,10 +7,12 @@ from tkinter import ttk, filedialog, messagebox
 import numpy as np
 from online_mapping import OnlineMap, frontier_mask, raster_metrics, save_diagnostic
 from live_exploration_panel import PLAN_STATUS
+from exploration import MAX_PLAN_CELLS
 
 
 class OnlineMappingDialog:
     def __init__(self, parent, read_reader):
+        self.previous_grab = parent.grab_current()
         self.window = tk.Toplevel(parent)
         self.window.title("KUKA | Онлайн-картография — наблюдение")
         self.window.geometry("1050x780")
@@ -27,6 +29,8 @@ class OnlineMappingDialog:
         self.reference = self.plan = self.bounds = self.image = None
         self.view = tk.StringVar(value="Облако NNG")
         self.merge = tk.BooleanVar(value=True)
+        self.auto_view = tk.BooleanVar(value=True)
+        self.show_frontiers = tk.BooleanVar(value=False)
         self.status = tk.StringVar()
         self.metrics = tk.StringVar()
         self.result = tk.StringVar(value="Ожидание данных")
@@ -37,7 +41,7 @@ class OnlineMappingDialog:
         combo = ttk.Combobox(bar,state="readonly",textvariable=self.view,
                              values=("Облако NNG","Штатный растр"),width=19)
         combo.pack(side="left")
-        combo.bind("<<ComboboxSelected>>",lambda _: self.render())
+        combo.bind("<<ComboboxSelected>>",self.select_view)
         self.freeze_button = ttk.Button(bar,text="Зафиксировать",command=self.toggle)
         self.freeze_button.pack(side="left",padx=5)
         self.plan_button = ttk.Button(bar,text="Маршрут",command=self.make_plan,state="disabled")
@@ -45,8 +49,13 @@ class OnlineMappingDialog:
         self.save_button = ttk.Button(bar,text="Сохранить ZIP…",command=self.save,state="disabled")
         self.save_button.pack(side="left")
         ttk.Button(bar,text="Закрыть",command=self.close).pack(side="right")
-        ttk.Checkbutton(self.window,text="Накопление только при неизменной гипотезе позы",variable=self.merge,
-                        command=self.render).pack(anchor="w",padx=12)
+        options=ttk.Frame(self.window);options.pack(fill="x",padx=12)
+        ttk.Checkbutton(options,text="Автовыбор свежего слоя",variable=self.auto_view,
+                        command=self.choose_layer).pack(side="left")
+        ttk.Checkbutton(options,text="Фронтиры (необязательно)",variable=self.show_frontiers,
+                        command=self.render).pack(side="left",padx=6)
+        ttk.Checkbutton(options,text="Накопление при неизменной позе",variable=self.merge,
+                        command=self.render).pack(side="left",padx=6)
         ttk.Label(self.window,textvariable=self.metrics,wraplength=950).pack(fill="x",padx=12)
         self.canvas = tk.Canvas(self.window,bg="#15212c",highlightthickness=0)
         self.canvas.pack(fill="both",expand=True,padx=12,pady=8)
@@ -80,9 +89,20 @@ class OnlineMappingDialog:
             self.freeze_button.configure(state="normal" if self.cloud or self.snapshot else "disabled")
             self.result.set("Выберите слой. Для планирования зафиксируйте штатный растр." if self.snapshot else self.model.grid_error)
             # Render latest data at bounded rate; no drawing on the receiver thread.
+            if self.auto_view.get():
+                self.view.set("Штатный растр" if self.snapshot else "Облако NNG")
             if previous != (self.cloud,self.snapshot):
                 self.render()
         self.timer = self.window.after(500,self.refresh)
+
+    def select_view(self,_):
+        self.auto_view.set(False)
+        self.render()
+
+    def choose_layer(self):
+        if self.auto_view.get():
+            self.view.set("Штатный растр" if self.snapshot else "Облако NNG")
+        self.render()
 
     def toggle(self):
         if not self.frozen:
@@ -122,21 +142,24 @@ class OnlineMappingDialog:
         c.delete("all")
         self.bounds = None
         raster = self.view.get() == "Штатный растр"
-        self.plan_button.configure(state="normal" if raster and self.frozen and self.snapshot and self.reference is not None else "disabled")
+        can_plan=(self.snapshot is not None and
+                  self.snapshot.grid.width*self.snapshot.grid.height<=MAX_PLAN_CELLS)
+        self.plan_button.configure(state="normal" if raster and self.frozen and can_plan and self.reference is not None else "disabled")
         if raster:
             if self.snapshot is None:
                 self.metrics.set("Штатная матрица не получена")
                 c.create_text(c.winfo_width()/2,c.winfo_height()/2,fill="#c6d2de",text="Нет штатного растра. Переключитесь на облако NNG.")
                 return
             g = self.snapshot.grid
-            mask = frontier_mask(g)
+            mask = frontier_mask(g) if self.show_frontiers.get() else None
             free, occ, unknown = raster_metrics(g)
             self.metrics.set(f"Растр #{self.snapshot.sequence} · {g.width} × {g.height} · {g.resolution:.3f} м/px · "
-                             f"свободно {free:.2f} м² · занято {occ:.2f} м² · неизвестно {unknown:.2f}% · "
-                             f"ячеек фронтира {int(mask.sum())}")
+                             f"свободно {free:.2f} м² · занято {occ:.2f} м² · неизвестно {unknown:.2f}% · " +
+                             (f"ячеек фронтира {int(mask.sum())}" if mask is not None else "фронтиры скрыты") +
+                             (" · большой растр: только просмотр" if not can_plan else ""))
             raw = np.frombuffer(g.pixels,dtype=np.uint8).reshape(g.height,g.width)
             rgb = np.repeat(raw[:,:,None],3,axis=2)
-            rgb[mask] = (230,159,54)
+            if mask is not None:rgb[mask] = (230,159,54)
             ratio = min(max(1,min(1400,c.winfo_width()))/g.width,max(1,min(1000,c.winfo_height()))/g.height)
             w,h = max(1,int(g.width*ratio)),max(1,int(g.height*ratio))
             scaled = rgb[np.arange(h)*g.height//h][:,np.arange(w)*g.width//w]
@@ -188,7 +211,7 @@ class OnlineMappingDialog:
         c.create_text(20,c.winfo_height()-35,anchor="w",fill="#c6d2de",text=f"{min(1,max(1,c.winfo_width()-40)/scale):.2f} м (гипотеза)")
 
     def click(self,event):
-        if not self.frozen or self.snapshot is None or self.bounds is None:
+        if not self.frozen or self.snapshot is None or self.bounds is None or self.snapshot.grid.width*self.snapshot.grid.height>MAX_PLAN_CELLS:
             return
         ox,oy,w,h = self.bounds
         if ox <= event.x < ox+w and oy <= event.y < oy+h:
@@ -201,7 +224,11 @@ class OnlineMappingDialog:
     def make_plan(self):
         if not self.frozen or not self.snapshot or self.reference is None:
             return
-        self.plan = self.snapshot.plan(self.reference)
+        try:
+            self.plan = self.snapshot.plan(self.reference)
+        except ValueError as exc:
+            self.result.set(str(exc))
+            return
         p = self.plan
         self.result.set(f"{PLAN_STATUS.get(p.status,p.status)} · путь {max(0,len(p.path)-1)*self.snapshot.grid.resolution:.2f} м")
         self.render()
@@ -223,3 +250,5 @@ class OnlineMappingDialog:
             self.window.after_cancel(self.timer)
         self.window.grab_release()
         self.window.destroy()
+        if self.previous_grab is not None and self.previous_grab.winfo_exists():
+            self.previous_grab.grab_set()

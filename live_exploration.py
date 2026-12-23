@@ -4,6 +4,7 @@ import math
 from exploration import MAX_PLAN_CELLS, plan_frontier
 
 MAX_AGE = 3.0
+MAX_VIEW_CELLS = 4_000_000
 
 
 @dataclass(frozen=True)
@@ -38,7 +39,7 @@ class Snapshot:
         return plan_frontier(replace(self.grid,pixels=normalized), reference)
 
 
-def capture_snapshot(record, now):
+def capture_snapshot(record, now, *, view_only=False):
     """Use one timestamped raw NNG frame; don't join pose and grid from other frames."""
     if record is None:
         raise ValueError("Нет кадра NNG с матрицей занятости")
@@ -48,7 +49,7 @@ def capture_snapshot(record, now):
     g = frame.grid
     if g is None or not g.pixels:
         raise ValueError("Есть облако точек, но нет матрицы занятости")
-    if not g.raster_ready or g.width*g.height > MAX_PLAN_CELLS:
+    if not g.raster_ready or g.width*g.height > (MAX_VIEW_CELLS if view_only else MAX_PLAN_CELLS):
         raise ValueError("Неподдерживаемые размер, разрешение или формат растра")
     if not all(math.isfinite(v) for v in g.offset):
         raise ValueError("Некорректное смещение растра")
