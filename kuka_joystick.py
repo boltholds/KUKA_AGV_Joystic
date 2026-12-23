@@ -14,6 +14,8 @@ from nng_mapping import MappingReader, write_capture
 from mapping_preview import preview_ppm
 from mapping_panel import MappingDialog
 from mission_panel import MissionDialog
+from work_mode import LABELS as WORK_MODE_LABELS, reported_mode
+from work_mode_panel import WorkModeDialog
 from focus_guard import safe_focus_get, physical_hold, physical_hold_state, continuous_supported
 from ros_telemetry import SSHReader, TOPICS as ROS_TOPICS, summary as ros_summary
 from connection_settings import ConnectionSettings, load_connection_settings
@@ -168,6 +170,7 @@ class App:
         self.bench_dialog = None
         self.mapping_dialog = None
         self.mission_dialog = None
+        self.work_mode_dialog = None
         self.mapping_stopped = None
         self.real_session = MainBenchSession()
         self.combined_armed=False
@@ -225,6 +228,15 @@ class App:
         self.connect_button.pack(side="right")
         self.connection_label=tk.Label(top,text="Offline",bg=self.bg,fg=self.accent,font=("Segoe UI",10),width=65,anchor="e",wraplength=460,height=2,justify="right")
         self.connection_label.pack(side="right",padx=14)
+        modebar=tk.Frame(root,bg=self.panel)
+        modebar.pack(fill="x",padx=18,pady=(0,8))
+        self.work_mode_label=tk.Label(modebar,text=WORK_MODE_LABELS["UNKNOWN"],bg=self.panel,
+                                      fg="#adb9c7",font=("Segoe UI",11,"bold"),anchor="w")
+        self.work_mode_label.pack(side="left",padx=12,pady=5)
+        self.work_mode_source=tk.Label(modebar,text="Нет свежего подтверждения режима",bg=self.panel,
+                                       fg="#adb9c7",font=("Segoe UI",9),anchor="w")
+        self.work_mode_source.pack(side="left",padx=8)
+        ttk.Button(modebar,text="Смена режима…",command=self.open_work_mode).pack(side="right",padx=6,pady=3)
         body=tk.Frame(root,bg=self.bg)
         body.pack(fill="both",expand=True,padx=18,pady=(0,12))
         left=tk.Frame(body,bg=self.panel,width=300)
@@ -507,6 +519,23 @@ class App:
                 from pathlib import Path
                 Path(path).write_text(json.dumps({"map_id":self.map_state.map_id,"draft":True,"waypoints":[{"x":x,"y":y} for x,y in self.map_state.waypoints]},indent=2),encoding="utf-8")
             except OSError as exc: messagebox.showerror("Export",str(exc),parent=self.root)
+
+    def current_work_mode(self):
+        return reported_mode(self.ros_messages,self.messages,self.serial.get().strip(),
+                             time.monotonic(),datetime.now(timezone.utc))
+
+    def open_work_mode(self):
+        dialog=self.work_mode_dialog
+        if dialog and dialog.window.winfo_exists():
+            dialog.window.lift()
+            return
+        if self.real_session.busy or any(d and d.window.winfo_exists() for d in
+                (self.bench_dialog,self.mapping_dialog,self.mission_dialog)):
+            messagebox.showinfo("Смена режима","Завершите текущую операцию и закройте её окно.",parent=self.root)
+            return
+        self.clear_input()
+        self.real_verified.set(False)
+        self.work_mode_dialog=WorkModeDialog(self)
 
     def open_mission(self):
         dialog=self.mission_dialog
@@ -1078,6 +1107,14 @@ class App:
             self.draw_motion_view(now)
         if now-self.last_render>=.5:
             self.last_render=now
+            mode,source=self.current_work_mode()
+            color={"MANUAL":"#f3b568","AUTOMATIC":self.accent,"CONFLICT":"#f18b8b"}.get(mode,"#adb9c7")
+            if self.work_mode_label.cget("text")!=WORK_MODE_LABELS[mode]:
+                self.work_mode_label.config(text=WORK_MODE_LABELS[mode],fg=color)
+            if self.work_mode_source.cget("text")!=source:
+                self.work_mode_source.config(text=source)
+            if self.work_mode_dialog and self.work_mode_dialog.window.winfo_exists():
+                self.work_mode_dialog.update()
             set_changed(self.nng_status,self.nng_summary(now))
             self.dashboard.draw(self.telemetry_canvas,now)
             rec=self.ros_messages.get("status")
