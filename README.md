@@ -198,16 +198,20 @@ stop behavior. Existing manual bench controls remain separate.
 ## Reported work mode
 
 The header displays the actual reported operating mode and its source.
-Fresh ROS AppRunningStatus.device_status == 0xE identifies manual mode
-according to the robot's installed IDL. Other device_status values are not
-treated as automatic. Fresh, non-retained, matching VDA state reports supply
-operatingMode (including AUTOMATIC). A conflict is shown explicitly; missing
-or stale data becomes unknown. This is not a safety indication.
+Fresh ROS RobotStatus.mode is the primary controller report: 0 automatic,
+1/2 manual, 3 debug, 4 T2, 5 T1, according to the installed IDL.
+AppRunningStatus.device_status == 0xE is secondary evidence of manual mode;
+its other task states are not treated as automatic. Fresh, non-retained,
+matching VDA state reports supply operatingMode when available. Disagreement
+is shown explicitly; missing or stale data becomes unknown. This is not a
+safety indication or proof that an order can be executed.
 
 **Смена режима…** opens an operator-guided mode selection and telemetry
 confirmation dialog, disarming desktop input. It sends no mode-changing
 request: the available SwitchSchedulePlatform changes production/testing,
 not manual/automatic; the firmware's remote work-mode service has not yet
 been authenticated. CommonCMD forced-offline/restore is not assumed to be a
-work-mode selector. Use only the approved local KUKA mode selector after
+work-mode selector. ConnectApp request_cmd 1/2 means connect/disconnect and its
+result only acknowledges receipt; it is not assumed to change work mode.
+Use only the approved local KUKA mode selector after
 checking commissioning conditions. No automatic orders are sent.

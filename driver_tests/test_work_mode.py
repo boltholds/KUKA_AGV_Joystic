@@ -57,3 +57,28 @@ class WorkModeTests(unittest.TestCase):
         for stamp in (None, "not-a-date", "2026-12-23T00:00:00"):
             mqtt["state"][0]["timestamp"]=stamp
             self.assertEqual(self.mode(mqtt=mqtt), "UNKNOWN")
+
+    def robot_status(self, mode, age=0):
+        return {"status": ({"mode":mode}, self.now-age)}
+
+    def test_controller_mode_enum(self):
+        for raw, expected in ((0,"AUTOMATIC"),(1,"MANUAL"),(2,"MANUAL"),
+                              (3,"DEBUG"),(4,"T2"),(5,"T1")):
+            self.assertEqual(self.mode(self.robot_status(raw)), expected)
+
+    def test_controller_stale_invalid_and_mismatched_robot(self):
+        for raw in (6, -1, True, "0", None):
+            self.assertEqual(self.mode(self.robot_status(raw)), "UNKNOWN")
+        self.assertEqual(self.mode(self.robot_status(0,age=3)), "UNKNOWN")
+        self.assertEqual(self.mode({**self.robot_status(0), **self.ros(serial=123)}), "UNKNOWN")
+
+    def test_controller_conflicts_are_explicit(self):
+        self.assertEqual(self.mode({**self.robot_status(0), **self.ros()}), "CONFLICT")
+        self.assertEqual(self.mode(self.robot_status(2),self.mqtt()), "CONFLICT")
+        self.assertEqual(self.mode(self.robot_status(0),self.mqtt()), "AUTOMATIC")
+        self.assertEqual(self.mode({**self.robot_status(0), **self.ros(age=6)}), "AUTOMATIC")
+
+    def test_controller_automatic_independent_of_mqtt_offline(self):
+        mqtt=self.mqtt()
+        mqtt["connection"]=({"serialNumber":self.serial,"connectionState":"OFFLINE"},True,100)
+        self.assertEqual(self.mode(self.robot_status(0),mqtt), "AUTOMATIC")
