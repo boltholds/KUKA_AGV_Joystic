@@ -24,6 +24,15 @@ class ErrorTests(unittest.TestCase):
         self.assertEqual(len(app_rows({"error_code": [0, 34320, 34320, {}]})), 1)
         self.assertEqual(vda_rows({"errors": [{"errorLevel":"WARNING","errorType":"other","errorDescription":"Original"}]})[0].level, "Предупреждение")
 
+    def test_slam_pose_diagnostic_not_controller_exception(self):
+        pose, camera = app_rows({"error_code": [0x8201, 0x8610]})
+        self.assertIn("Недостоверная локализация SLAM", pose.description)
+        self.assertIn("preflight не изменены", pose.description)
+        self.assertEqual(pose.level, "1")
+        self.assertIn("камеры Visual SLAM", camera.description)
+        self.assertNotIn("Офлайн-планирование", camera.description)
+        self.assertIn("не расшифрован", status_rows({"error_type": 1024})[0].level)
+
     def test_history_transient(self):
         h = ErrorHistory()
         for value in (34320,34320,0,34320):
