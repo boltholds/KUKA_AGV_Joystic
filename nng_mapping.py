@@ -39,6 +39,7 @@ class MappingReader:
         self._grid_samples = deque()
         self._grid_bytes = 0
         self._grid_count = 0
+        self._grid_preview = None
         self._accum = {}
         self._accum_pose = None
         self._accum_preview = None
@@ -63,6 +64,8 @@ class MappingReader:
             self._total += len(data)
             now = time.monotonic()
             gap = self._last is None or now-self._last > 3
+            if gap:
+                self._grid_preview = None
             self._last = now
             self._state = "Receiving"
             if decoded is not None:
@@ -85,6 +88,7 @@ class MappingReader:
                                        replace(decoded, points=tuple(self._accum.values())))
                 if decoded.grid and decoded.grid.pixels:
                     self._grid_count += 1
+                    self._grid_preview = (self._count, self._last, decoded)
                     while self._grid_samples and (len(self._grid_samples) >= MAX_GRID_SAMPLES or
                            self._grid_bytes + len(data) > MAX_GRID_CAPTURE):
                         self._grid_bytes -= len(self._grid_samples.popleft()[2])
@@ -118,7 +122,9 @@ class MappingReader:
                         if not self._stop.is_set():
                             self._record(data)
             except Exception as exc:
-                self._set_state("Retrying: " + type(exc).__name__)
+                with self._lock:
+                    self._grid_preview = None
+                    self._state = "Retrying: " + type(exc).__name__
                 self._stop.wait(1)
 
     def status(self, now=None):
@@ -143,6 +149,11 @@ class MappingReader:
     def preview(self, accumulated=False):
         with self._lock:
             return self._accum_preview if accumulated else self._preview
+
+    def grid_preview(self):
+        """Latest grid-bearing frame only; retains its own pose and receipt time."""
+        with self._lock:
+            return None if self._stop.is_set() else self._grid_preview
 
     def reset_accumulation(self):
         with self._lock:

@@ -164,6 +164,7 @@ class App:
         self.accumulated_preview=tk.BooleanVar(value=False)
         self.saved_map_dialog=None
         self.auto_mapping_dialog=None
+        self.live_exploration_dialog=None
         self.preview_scale=35.
         self.preview_image=None
         self.diagnostics=None
@@ -223,6 +224,7 @@ class App:
         map_menu=tk.Menu(menu,tearoff=False)
         map_menu.add_command(label="Mapping control…",command=self.open_mapping)
         map_menu.add_command(label="Auto Mapping (simulation)…",command=self.open_auto_mapping)
+        map_menu.add_command(label="Live SLAM exploration (preview)…",command=self.open_live_exploration)
         map_menu.add_command(label="Save NNG samples…",command=self.save_nng_samples)
         map_menu.add_separator()
         map_menu.add_command(label="Open saved KUKA map (YAML/PGM)…",command=self.open_saved_map)
@@ -523,13 +525,28 @@ class App:
             dialog.window.lift()
             return
         if self.real_session.busy or self.combined_armed or any(d and d.window.winfo_exists() for d in
-                (self.bench_dialog,self.mapping_dialog,self.mission_dialog,self.work_mode_dialog,self.saved_map_dialog)):
+                (self.bench_dialog,self.mapping_dialog,self.mission_dialog,self.work_mode_dialog,self.saved_map_dialog,self.live_exploration_dialog)):
             messagebox.showinfo("Auto Mapping","Close active control windows first.",parent=self.root)
             return
         self.clear_input()
         self.real_verified.set(False)
         from auto_mapping_panel import AutoMappingDialog
         self.auto_mapping_dialog=AutoMappingDialog(self.root,lambda:dict(self.ros_messages))
+
+    def open_live_exploration(self):
+        dialog=self.live_exploration_dialog
+        if dialog and dialog.window.winfo_exists():
+            dialog.window.lift()
+            return
+        if self.real_session.busy or self.combined_armed or any(d and d.window.winfo_exists() for d in
+                (self.bench_dialog,self.mapping_dialog,self.mission_dialog,self.work_mode_dialog,
+                 self.saved_map_dialog,self.auto_mapping_dialog)):
+            messagebox.showinfo("Live SLAM","Close active control windows first.",parent=self.root)
+            return
+        self.clear_input()
+        self.real_verified.set(False)
+        from live_exploration_panel import LiveExplorationDialog
+        self.live_exploration_dialog=LiveExplorationDialog(self.root,lambda:self.nng_reader)
 
     def open_sensor_fusion(self):
         if self.real_session.busy or any(d and d.window.winfo_exists() for d in

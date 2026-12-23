@@ -289,3 +289,17 @@ not certify free space, braking, sensor coverage or safety. Unreachable unknown
 cells may remain. PlanningStatus is an optional read-only ROS telemetry stream;
 missing/stale records are shown as such. Reported status codes are diagnostic
 only. Live mapping and manual control remain independent existing windows.
+
+## Live SLAM exploration (preview)
+
+Connect the existing NNG subscriber while native mapping is running, then open
+Map → Live SLAM exploration (preview). The window reports native grid-frame counts.
+Freeze a fresh grid-bearing frame (up to 3 seconds old); its raster, pose, offset and
+source timestamp remain together. Point-only frames are not treated as occupancy.
+Only a raw raster with values 0/128/255 and at most 250,000 cells is accepted.
+Click a reference pixel or select the **unverified** projection hypothesis (offset
+as lower-left corner, rows top-down). Plan a known-free frontier candidate using
+the same footprint erosion as offline exploration. Results are snapshot-local
+pixels, never navigation targets. No command, map switch or actuator API is used.
+The raster coding and coordinate convention require validation with an actual
+grid-bearing capture; this is not a safety or localization check.
