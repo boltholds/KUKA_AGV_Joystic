@@ -395,3 +395,25 @@ Every grid replaces the preceding snapshot, never guessed alignment or
 free-space fusion. Movement must be performed separately via a validated
 manufacturer-supported control procedure. Neither mode emits commands
 to the KUKA chassis or starts a mapping session.
+
+### Synchronized mapping diagnostic (read-only)
+
+From the desktop checkout with its existing connection settings and SSH host key:
+
+```powershell
+python record_mapping.py --seconds 60 --output kuka_mapping_diagnostic.zip
+```
+
+The existing native mapping session must be running to receive NNG data. This
+tool never starts/stops mapping, changes configuration, or issues robot commands.
+It subscribes to ROS through the existing Docker SSH permissions and receives
+native NNG frames on port 5573. Wait for "ROS ready". Keep the robot stationary
+if a fault remains; a dynamic recording must use the separately approved
+operator procedure. A stopped mapper can legitimately produce zero NNG frames.
+
+The ZIP contains full ROS odometry, IMU, localizer poses, operational status,
+ROS mapping metadata (large grid/cloud payloads omitted), raw NNG frames and
+a manifest with counts, dropped-record flags, and provisional decoded hints.
+Source stamps are retained alongside robot and PC receive timestamps; PC times
+do not establish exact source synchronization. No coordinate transform or
+navigation readiness is inferred. Existing output files are never overwritten.
