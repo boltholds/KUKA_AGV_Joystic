@@ -18,6 +18,7 @@ from mission_panel import MissionDialog
 from work_mode import LABELS as WORK_MODE_LABELS, reported_mode
 from work_mode_panel import WorkModeDialog
 from robot_errors import RobotErrorsDialog, ErrorHistory, code_text
+from equipment_status import EquipmentMonitor
 from focus_guard import safe_focus_get, physical_hold, physical_hold_state, continuous_supported
 from ros_telemetry import SSHReader, TOPICS as ROS_TOPICS, summary as ros_summary
 from connection_settings import ConnectionSettings, load_connection_settings
@@ -167,6 +168,7 @@ class App:
         self.diagnostics=None
         self.error_dialog=None
         self.error_history=ErrorHistory()
+        self.equipment_monitor=EquipmentMonitor()
         self.ros_events = queue.Queue(maxsize=256)
         self.ros_generation = 0
         self.ros_reader = None
@@ -212,6 +214,7 @@ class App:
         file_menu.add_command(label="Settings…",command=self.settings)
         file_menu.add_command(label="Diagnostics…",command=self.open_diagnostics)
         file_menu.add_command(label="Ошибки робота…",command=self.open_robot_errors)
+        file_menu.add_command(label="Состояние оборудования…",command=self.open_equipment_status)
         file_menu.add_command(label="Sensor Fusion (offline)…",command=self.open_sensor_fusion)
         file_menu.add_separator()
         file_menu.add_command(label="Exit",command=self.close)
@@ -457,6 +460,10 @@ class App:
         ttk.Button(body,text="Apply",command=apply).pack(side="right",pady=8)
         ttk.Button(body,text="Cancel",command=window.destroy).pack(side="right",padx=6)
     
+    def open_equipment_status(self):
+        self.open_robot_errors()
+        self.error_dialog.show_equipment()
+
     def open_robot_errors(self):
         self.clear_input()
         self.real_verified.set(False)
@@ -688,6 +695,7 @@ class App:
             self.ros_reader=None
         self.ros_messages.clear()
         if hasattr(self, "error_history"): self.error_history.reset()
+        if hasattr(self, "equipment_monitor"): self.equipment_monitor.reset()
         self.shadow.disconnect()
         self.map_state.disconnect()
         self.dashboard.reset()
@@ -1091,6 +1099,8 @@ class App:
             if g!=self.ros_generation: continue
             if k=="ended":
                 self.ros_messages.clear()
+                self.error_history.reset()
+                self.equipment_monitor.reset()
                 self.shadow.disconnect()
                 self.map_state.disconnect()
                 self.dashboard.reset()
@@ -1102,6 +1112,7 @@ class App:
             elif k=="sample":
                 kind,data,received,sample_time,sequence=v
                 self.ros_messages[kind]=(data,received)
+                self.equipment_monitor.observe(kind,data,received)
                 self.dashboard.observe(kind,data,received)
                 if kind=="status":
                     self.error_history.observe(data,received)
