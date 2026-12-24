@@ -286,12 +286,35 @@ class RobotErrorsDialog:
         self.history = self._text_tab(tabs, "Наблюдавшиеся коды ROS")
         self.equipment = self._text_tab(tabs, "Состояние оборудования")
         self.reset_view = self._text_tab(tabs, "Наблюдение Reset")
+        self._add_reset_simulation(tabs)
         bar = ttk.Frame(body)
         bar.pack(fill="x", pady=(8, 0))
         ttk.Button(bar, text="Копировать отчёт", command=self.copy).pack(side="left")
         ttk.Button(bar, text="Наблюдать Reset (30 с)", command=self.observe_reset).pack(side="left", padx=8)
         ttk.Button(bar, text="Закрыть", command=self.window.destroy).pack(side="right")
         self.last = {}
+
+    def _add_reset_simulation(self, tabs):
+        from reset_simulator import SCENARIOS, simulate
+        frame = ttk.Frame(tabs, padding=12)
+        tabs.add(frame, text="Модель сброса")
+        ttk.Label(frame, text="Офлайн-имитатор. Только синтетические данные, "
+                  "без отправки ClearErrorMessage на робота.",
+                  wraplength=550).pack(anchor="w", pady=(0, 8))
+        selector = ttk.Combobox(frame, state="readonly",
+                                values=[scenario.title for scenario in SCENARIOS])
+        selector.pack(fill="x")
+        selector.current(0)
+        output = tk.Text(frame, wrap="word", height=12, state="disabled",
+                         font=("Segoe UI", 10))
+        def run():
+            result = simulate(SCENARIOS[selector.current()])
+            output.configure(state="normal")
+            output.delete("1.0", "end")
+            output.insert("1.0", result.report())
+            output.configure(state="disabled")
+        ttk.Button(frame, text="Выполнить тест сброса", command=run).pack(anchor="w", pady=8)
+        output.pack(fill="both", expand=True)
 
     def observe_reset(self):
         import time
