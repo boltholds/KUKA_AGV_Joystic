@@ -8,6 +8,12 @@ from tkinter import ttk
 
 # Labels and levels confirmed in the robot's English screen/i18n XML.
 KUKA_ERRORS = {
+    # KUKA.AMR Suite 2.4 V2, section 11.1.2, pages 170–171.
+    0x0202: ("Fatal Error", "Сработал передний бампер (Fatal Error)"),
+    0x0203: ("Fatal Error", "Сработал задний бампер (Fatal Error)"),
+    0x0204: ("Fatal Error", "Аварийный останов (Fatal Error)"),
+    0x0307: ("Fatal Error", "Критически низкий заряд батареи (Fatal Error)"),
+    0x0B07: ("Error", "Контроллер получил команду Stop"),
     0x8201: (1, "Недостоверная локализация SLAM (Current pose not credible)"),
     0x860C: (2, "Ошибка оборудования SSD PCIe"),
     0x860D: (2, "Ошибка оборудования Wi-Fi PCIe"),
@@ -161,6 +167,30 @@ def diagnostic_report(ros, mqtt, now, wall_now):
     return result
 
 
+def reset_guidance(snapshot):
+    """Manufacturer procedures, not an authorization or command dispatcher."""
+    if snapshot is None:
+        return "Нет свежего исходного статуса. Процедура не определена."
+    raw, processed, error_type = snapshot[1:4]
+    if not all(valid_code(v) for v in (raw, processed, error_type)):
+        return "Неполный статус контроллера. Процедура не определена."
+    codes = {raw, processed} - {0}
+    if codes & {0x0202, 0x0203, 0x0204, 0x0307}:
+        return ("Обнаружена критическая ошибка, требующая штатного аппаратного Reset "
+                "(KUKA.AMR Suite 2.4 V2, §11.1.2, стр. 170). "
+                "Если штатная процедура уже выполнена и ошибка сохраняется, "
+                "передайте отчёт специалисту по обслуживанию. "
+                "Программная команда из этого окна не отправляется.")
+    if codes == {0x0B07}:
+        return ("Для 0x0B07 руководство указывает Clear Errors в KUKA.AMR Suite "
+                "в DebugMode (§11.1.2, стр. 171). Выполняйте только по штатной процедуре "
+                "после проверки остальных ошибок. Это окно наблюдает результат.")
+    if codes or error_type:
+        return ("Для текущего сочетания кодов программное квитирование не подтверждено. "
+                "См. руководство KUKA и штатные средства диагностики.")
+    return "На исходной выборке контроллера ненулевые коды не зарегистрированы."
+
+
 class ResetObservation:
     """Observe reported status during a physical reset attempt; never send commands."""
     FIELDS = ("rst_on", "raw_error_code", "error_code", "error_type",
@@ -175,6 +205,7 @@ class ResetObservation:
         self.events = deque(maxlen=100)
         self.samples = 0
         self.reset_seen = False
+        self.zero_since = None
 
     def start(self, record, now):
         self.__init__()
@@ -195,7 +226,15 @@ class ResetObservation:
             return
         state = self.snapshot(data)
         self.samples += 1
+        previous_received = self.last_received
         self.last_received = received
+        codes = state[1:4]
+        if all(type(code) is int and code == 0 for code in codes):
+            if (self.zero_since is None or previous_received is None
+                    or received - previous_received > 2):
+                self.zero_since = received
+        else:
+            self.zero_since = None
         if data.get("rst_on") is True:
             self.reset_seen = True
         if state != self.last:
@@ -215,9 +254,30 @@ class ResetObservation:
             parts.append(f"{field}: {value}")
         return " · ".join(parts)
 
+    def outcome(self, now):
+        if self.started is None:
+            return "Наблюдение не начато."
+        if self.baseline is None or not all(valid_code(v) for v in self.baseline[1:4]):
+            return "Нет полного исходного статуса; результат сброса неизвестен."
+        # After the recording ends, assess freshness at the end of the window,
+        # not at the later time when the operator reads/copies the report.
+        sampled_until = min(now, self.started + self.DURATION)
+        if self.last_received is None or not source_age(self.last_received, sampled_until, 2)[1]:
+            return "Нет свежей итоговой выборки; результат сброса неизвестен."
+        if not all(valid_code(v) for v in self.last[1:4]):
+            return "Итоговый статус неполный; результат сброса неизвестен."
+        if any(self.last[1:4]):
+            return "Ненулевые поля ошибок контроллера сохраняются."
+        if not any(self.baseline[1:4]):
+            return "Исходных ненулевых кодов не было; сброс не подтверждён."
+        if self.zero_since is None or self.last_received - self.zero_since < 3:
+            return "Поля ошибок равны нулю; ожидается устойчивое наблюдение (3 с)."
+        return ("В наблюдаемом потоке три поля ошибок контроллера равны нулю "
+                "не менее 3 с. Это не подтверждает устранение неисправности.")
+
     def report(self, now):
         if self.started is None:
-            return ("Нажмите «Наблюдать Reset (30 с)», чтобы записать телеметрию "
+            return ("Нажмите «Сброс ошибок — наблюдение», чтобы записать телеметрию "
                     "до и после штатного сброса. Команда роботу не отправляется.")
         elapsed = max(0, now - self.started)
         result = ["Наблюдение " + (f"активно; осталось {max(0, self.DURATION-elapsed):.0f} с"
@@ -225,6 +285,8 @@ class ResetObservation:
                   f"Новых сообщений /status: {self.samples}",
                   "rst_on=true: " + ("наблюдался" if self.reset_seen else
                                       "не наблюдался (короткий импульс мог быть пропущен)"),
+                  "", "Процедура: " + reset_guidance(self.baseline),
+                  "", "Результат: " + self.outcome(now),
                   "", "До начала: " + self.format_state(self.baseline),
                   "Последняя выборка: " + self.format_state(self.last)]
         if self.last_received is None:
@@ -290,7 +352,7 @@ class RobotErrorsDialog:
         bar = ttk.Frame(body)
         bar.pack(fill="x", pady=(8, 0))
         ttk.Button(bar, text="Копировать отчёт", command=self.copy).pack(side="left")
-        ttk.Button(bar, text="Наблюдать Reset (30 с)", command=self.observe_reset).pack(side="left", padx=8)
+        ttk.Button(bar, text="Сброс ошибок — наблюдение", command=self.observe_reset).pack(side="left", padx=8)
         ttk.Button(bar, text="Закрыть", command=self.window.destroy).pack(side="right")
         self.last = {}
 
