@@ -225,6 +225,46 @@ def decode_frame(obj):
     raise ValueError("Unsupported ROS encoding: "+enc)
 
 
+DEPTH_SOURCE = "camera3d/front/depth_image"
+DEPTH_SCALE_MAX = 4000  # configured MaxDepthValue; physical units not yet verified
+DEPTH_COLORS = ((255, 58, 45), (255, 173, 25), (240, 235, 62),
+                (54, 206, 154), (37, 118, 231), (95, 55, 190))
+
+
+def depth_values(obj):
+    # Preserve the original unsigned values; display normalization is separate.
+    import numpy as np
+    w,h,step=obj["width"],obj["height"],obj["step"]
+    if (obj["encoding"].lower() not in ("mono16","16uc1")
+        or any(type(x) is not int for x in (w,h,step))
+        or not (0<w<=4096 and 0<h<=4096 and 2*w<=step and step*h<=MAX_DATA)):
+        raise ValueError("Unsupported depth frame layout")
+    raw=base64.b64decode(obj["data"],validate=True)
+    if len(raw)!=step*h: raise ValueError("Invalid depth byte count")
+    rows=np.frombuffer(raw,dtype=np.uint8).reshape(h,step)
+    dtype=np.dtype(">u2" if obj["big"] else "<u2")
+    return rows[:,:2*w].copy().view(dtype).reshape(h,w)
+
+
+def depth_color_image(values):
+    import numpy as np
+    from PIL import Image
+    colors=np.asarray(DEPTH_COLORS,dtype=np.float32)
+    positions=np.linspace(0,DEPTH_SCALE_MAX,len(colors))
+    rgb=np.stack([np.interp(values,positions,colors[:,c]) for c in range(3)],axis=-1).astype(np.uint8)
+    rgb[values==0]=0
+    return Image.fromarray(rgb)
+
+
+def image_pixel(x,y,bounds,size):
+    # Half-open displayed rectangle; map clicks back to original frame pixels.
+    if bounds is None: return None
+    left,top,w,h=bounds
+    if w<1 or h<1 or not (left<=x<left+w and top<=y<top+h): return None
+    sw,sh=size
+    return min(sw-1,int((x-left+.5)*sw/w)),min(sh-1,int((y-top+.5)*sh/h))
+
+
 class Stream:
     def __init__(self,reader,suffix):
         if suffix not in CAMERAS.values(): raise ValueError("Unknown camera")
@@ -265,7 +305,8 @@ class Stream:
                         elif obj.get("type")=="frame":
                             try:
                                 im=decode_frame(obj)
-                                item=(time.monotonic(),im,obj["encoding"],im.size)
+                                raw_depth=depth_values(obj) if self.suffix==DEPTH_SOURCE and obj["encoding"].lower() in ("mono16","16uc1") else None
+                                item=(time.monotonic(),im,obj["encoding"],im.size,raw_depth)
                                 try: self.latest.get_nowait()
                                 except queue.Empty: pass
                                 self.latest.put_nowait(item)
@@ -301,6 +342,10 @@ class CameraPreview:
         self.stream=None
         self.last=None
         self.photo=None
+        self.frame=None
+        self.raw_depth=None
+        self.image_bounds=None
+        self.selected_pixel=None
         bar=ttk.Frame(self.window,padding=10)
         bar.pack(fill="x")
         self.choice=tk.StringVar(value=next(iter(CAMERAS)))
@@ -311,9 +356,28 @@ class CameraPreview:
         ttk.Button(bar,text="Остановить",command=self.stop).pack(side="left")
         self.message=tk.StringVar(value="QR: публикация на время просмотра. 3D: Shared Memory, только чтение. До 2 кадров/с.")
         ttk.Label(self.window,textvariable=self.message,wraplength=810,padding=8).pack(fill="x")
-        self.image=tk.Label(self.window,bg="#15212b",fg="#eeeeee",text="Нет изображения")
+        self.depth_bar=ttk.Frame(self.window,padding=(10,0,10,4))
+        self.color=tk.BooleanVar(value=True)
+        ttk.Checkbutton(self.depth_bar,text="Цветная глубина",variable=self.color,
+                        command=self.render_frame).pack(side="left",padx=(0,12))
+        legend=tk.Canvas(self.depth_bar,width=240,height=30,highlightthickness=0,bg="#15212b")
+        legend.pack(side="left",padx=(0,12))
+        for i in range(120):
+            pos=i/119*(len(DEPTH_COLORS)-1)
+            a=min(len(DEPTH_COLORS)-2,int(pos))
+            f=pos-a
+            rgb=tuple(round((1-f)*DEPTH_COLORS[a][c]+f*DEPTH_COLORS[a+1][c]) for c in range(3))
+            legend.create_rectangle(i*2,0,i*2+2,12,outline="",fill="#%02x%02x%02x"%rgb)
+        for x,label,anchor in ((3,"0","w"),(60,"1000","center"),(120,"2000","center"),(180,"3000","center"),(237,"4000","e")):
+            legend.create_text(x,21,text=label,fill="#eeeeee",anchor=anchor)
+        self.pixel_text=tk.StringVar(value="Клик по изображению: RAW")
+        ttk.Label(self.depth_bar,textvariable=self.pixel_text).pack(side="left",fill="x",expand=True)
+        self.image=tk.Canvas(self.window,bg="#15212b",highlightthickness=0)
         self.image.pack(fill="both",expand=True,padx=10,pady=10)
-        ttk.Label(self.window,text="Диагностика: один оператор QR-публикации; не используйте параллельно штатный просмотр. 16/32-bit: автоматическая шкала яркости. RGB: формат цвета ещё не проверен. Кадр не является сигналом безопасности.",wraplength=810,padding=8).pack(fill="x")
+        self.image.bind("<Configure>",lambda _event:self.render_frame())
+        self.image.bind("<Button-1>",self.on_pixel)
+        ttk.Label(self.window,text="Depth: фиксированная шкала RAW (0–4000), чёрный — нет данных; физические единицы не проверены. QR: один оператор публикации. RGB: формат не проверен. Кадр не является сигналом безопасности.",wraplength=810,padding=8).pack(fill="x")
+        self.render_frame()
         self.timer=self.window.after(100,self.tick)
     def start(self):
         if self.stream and self.stream.thread.is_alive(): return
@@ -323,40 +387,104 @@ class CameraPreview:
         if self.app.real_session.busy or getattr(self.app,"combined_armed",False):
             self.message.set("Сначала завершите испытание движения."); return
         self.last=None
-        self.photo=None
-        self.image.configure(image="",text="Ожидание кадра")
+        self.frame=None
+        self.raw_depth=None
+        self.selected_pixel=None
+        self.pixel_text.set("Клик по изображению: RAW")
         self.stream=Stream(reader,CAMERAS[self.choice.get()])
+        if self.stream.suffix==DEPTH_SOURCE:
+            self.depth_bar.pack(fill="x",before=self.image)
+        else:
+            self.depth_bar.pack_forget()
+        self.clear_image("Ожидание кадра")
         self.select.configure(state="disabled")
         self.start_button.configure(state="disabled")
         self.stream.start()
+    def clear_image(self,text):
+        self.photo=None
+        self.image_bounds=None
+        self.image.delete("all")
+        self.image.create_text(self.image.winfo_width()/2,self.image.winfo_height()/2,
+                               text=text,fill="#eeeeee")
+
+    def render_frame(self):
+        if self.frame is None or self.last is None:
+            self.clear_image("Ожидание кадра" if self.stream and self.stream.thread.is_alive()
+                             and not self.stream.stop.is_set() else "Нет изображения")
+            return
+        if time.monotonic()-self.last>3:
+            self.clear_image("Поток остановился / кадр устарел")
+            return
+        from PIL import Image,ImageTk
+        im=self.frame
+        if self.raw_depth is not None and self.color.get():
+            im=depth_color_image(self.raw_depth)
+        ww,wh=self.image.winfo_width(),self.image.winfo_height()
+        if ww<2 or wh<2: return
+        scale=min(max(1,ww-8)/im.width,max(1,wh-8)/im.height)
+        dw,dh=max(1,int(im.width*scale)),max(1,int(im.height*scale))
+        resample=getattr(Image,"Resampling",Image).NEAREST
+        self.photo=ImageTk.PhotoImage(im.resize((dw,dh),resample),master=self.window)
+        left,top=(ww-dw)//2,(wh-dh)//2
+        self.image_bounds=(left,top,dw,dh)
+        self.image.delete("all")
+        self.image.create_image(left,top,anchor="nw",image=self.photo)
+        if self.raw_depth is not None and self.selected_pixel is not None:
+            x,y=self.selected_pixel
+            if 0<=x<im.width and 0<=y<im.height:
+                cx=left+(x+.5)*dw/im.width
+                cy=top+(y+.5)*dh/im.height
+                self.image.create_oval(cx-6,cy-6,cx+6,cy+6,outline="#000000",width=3)
+                self.image.create_oval(cx-6,cy-6,cx+6,cy+6,outline="#ffffff",width=1)
+                val=int(self.raw_depth[y,x])
+                self.pixel_text.set(f"({x}, {y}): {val} RAW" if val else f"({x}, {y}): нет данных")
+            else:
+                self.selected_pixel=None
+                self.pixel_text.set("Клик по изображению: RAW")
+
+    def on_pixel(self,event):
+        if self.raw_depth is None or self.last is None or time.monotonic()-self.last>3:
+            return
+        pixel=image_pixel(event.x,event.y,self.image_bounds,self.frame.size)
+        if pixel is not None:
+            self.selected_pixel=pixel
+            self.render_frame()
+
     def stop(self):
         if self.stream: self.stream.close()
         self.last=None
-        self.photo=None
-        self.image.configure(image="",text="Нет изображения")
+        self.frame=None
+        self.raw_depth=None
+        self.selected_pixel=None
+        self.pixel_text.set("Клик по изображению: RAW")
+        self.clear_image("Нет изображения")
+
     def tick(self):
         if self.stream:
             alive=self.stream.thread.is_alive()
             if not alive or self.stream.stop.is_set():
                 self.last=None
-                self.image.configure(image="",text="Нет изображения")
+                self.frame=None
+                self.raw_depth=None
+                self.selected_pixel=None
+                self.pixel_text.set("Клик по изображению: RAW")
+                self.clear_image("Нет изображения")
                 self.message.set(self.stream.status)
                 if not alive:
                     self.select.configure(state="readonly")
                     self.start_button.configure(state="normal")
             else:
                 try:
-                    self.last,im,enc,size=self.stream.latest.get_nowait()
-                    from PIL import ImageTk
-                    im.thumbnail((max(64,self.image.winfo_width()-8),max(64,self.image.winfo_height()-8)))
-                    self.photo=ImageTk.PhotoImage(im,master=self.window)
-                    self.image.configure(image=self.photo,text="")
+                    self.last,self.frame,enc,size,self.raw_depth=self.stream.latest.get_nowait()
                     self.detail=f"{size[0]}×{size[1]} · {enc}"
+                    if self.selected_pixel is None: self.pixel_text.set("Клик по изображению: RAW")
+                    self.render_frame()
                 except queue.Empty: pass
                 age=None if self.last is None else time.monotonic()-self.last
                 if age is None: self.message.set(self.stream.status+" · ожидание кадров")
                 elif age>3:
-                    self.image.configure(image="",text="Поток остановился / кадр устарел")
+                    self.clear_image("Поток остановился / кадр устарел")
+                    self.pixel_text.set("Кадр устарел")
                     self.message.set(self.stream.status+f" · последнее изображение {age:.1f} с назад")
                 else: self.message.set(f"{self.detail} · получен {age:.1f} с назад · {self.stream.status}")
         self.timer=self.window.after(100,self.tick)
