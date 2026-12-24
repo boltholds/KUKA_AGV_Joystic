@@ -222,6 +222,7 @@ class App:
         file_menu.add_command(label="Diagnostics…",command=self.open_diagnostics)
         file_menu.add_command(label="Ошибки робота…",command=self.open_robot_errors)
         file_menu.add_command(label="Состояние оборудования…",command=self.open_equipment_status)
+        file_menu.add_command(label="Камеры — просмотр…",command=self.open_camera_preview)
         file_menu.add_command(label="Штатное состояние RCM…",command=self.open_rcm_state)
         file_menu.add_command(label="Готовность и согласование SLAM…",command=self.open_readiness)
         file_menu.add_command(label="Sensor Fusion (offline)…",command=self.open_sensor_fusion)
@@ -474,6 +475,17 @@ class App:
         ttk.Button(body,text="Apply",command=apply).pack(side="right",pady=8)
         ttk.Button(body,text="Cancel",command=window.destroy).pack(side="right",padx=6)
     
+    def open_camera_preview(self):
+        dialog=getattr(self,"camera_preview_dialog",None)
+        if dialog and dialog.window.winfo_exists():
+            dialog.window.lift()
+            return
+        if self.real_session.busy or getattr(self,"combined_armed",False):
+            messagebox.showinfo("Камеры","Сначала завершите испытание движения.",parent=self.root)
+            return
+        from camera_preview import CameraPreview
+        self.camera_preview_dialog=CameraPreview(self)
+
     def open_equipment_status(self):
         self.open_robot_errors()
         self.error_dialog.show_equipment()
@@ -823,6 +835,10 @@ class App:
         self.ros_reader.start()
 
     def disconnect_ros(self):
+        dialog=getattr(self,"camera_preview_dialog",None)
+        if dialog and dialog.window.winfo_exists():
+            dialog.close()
+        self.camera_preview_dialog=None
         self.mapping_stopped=None
         if self.real_session.busy or getattr(self,"combined_armed",False):
             self.clear_input()
