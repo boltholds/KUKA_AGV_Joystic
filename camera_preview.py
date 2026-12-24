@@ -1,4 +1,4 @@
-"""Rate-limited camera diagnostics; QR publication enabled only during preview."""
+"""Rate-limited camera diagnostics via ROS QR and read-only 3D SHM."""
 import base64
 import json
 import queue
@@ -12,10 +12,11 @@ from ros_telemetry import _remote_python
 CAMERAS = {
     "Нижняя QR (mono)": "decoder/DownQRCameraImage",
     "Верхняя QR (mono)": "decoder/UpQRCameraImage",
-    "Передняя 3D — ИК": "camera3d/front/ir_image",
-    "Передняя 3D — глубина": "camera3d/front/depth_image",
-    "Передняя 3D — RGB (если включена)": "camera3d/front/rgb_image",
+    "Передняя 3D — ИК (SHM)": "camera3d/front/ir_image",
+    "Передняя 3D — глубина (SHM)": "camera3d/front/depth_image",
+    "Передняя 3D — RGB (SHM, статус)": "camera3d/front/rgb_image",
 }
+SHM_SOURCES = {suffix for suffix in CAMERAS.values() if suffix.startswith("camera3d/")}
 MAX_DATA = 1024 * 1024
 MAX_LINE = 1500000
 PREFIX = b"KCAM1 "
@@ -94,6 +95,99 @@ finally:
 '''
 
 
+# Revision-specific layout recovered from the camera_3d ELF and confirmed on KMP.
+# No writable mmap, no native lock acquisition, no camera control commands.
+SHM_REMOTE = r'''
+import base64,json,os,select,struct,sys,time
+
+SOURCES={
+    "camera3d/front/depth_image":"Camera3dFrontDepthImage",
+    "camera3d/front/ir_image":"Camera3dFrontIrImage",
+    "camera3d/front/rgb_image":"Camera3dFrontRGBImage",
+}
+HEADER=128
+LIMIT=1048576
+
+def read_snapshot(fd, last_sequence):
+    head=os.pread(fd,HEADER,0)
+    if len(head)!=HEADER: return None,"SHM: short header"
+    # The second rwlock word is -1 while a native writer holds the lock.
+    # This is only an optimistic check; never change either lock word.
+    if struct.unpack_from("<i",head,4)[0]<0:
+        return None,"SHM: writer busy"
+    seq,stamp=struct.unpack_from("<QQ",head,8)
+    capacity,used=struct.unpack_from("<II",head,32)
+    if seq==0 or stamp==0 or used==0:
+        return None,"SHM: no published frames (sequence 0)"
+    if seq==last_sequence: return None,"SHM: waiting for new frame"
+    big,bits,channels=head[120:123]
+    if big not in (0,1): return None,"SHM: invalid endian flag"
+    endian=">" if big else "<"
+    width,height=struct.unpack_from(endian+"HH",head,124)
+    if not (0<width<=4096 and 0<height<=4096):
+        return None,"SHM: invalid dimensions"
+    if channels!=1 or bits not in (8,16):
+        return None,"SHM: unverified pixel layout ({} bits, {} channels)".format(bits,channels)
+    size=width*height*(bits//8)
+    if size>LIMIT or used!=80+size or not (used<=capacity<=os.fstat(fd).st_size-48):
+        return None,"SHM: unsupported buffer size"
+    payload=os.pread(fd,size,HEADER)
+    check=os.pread(fd,HEADER,0)
+    if (len(payload)!=size or len(check)!=HEADER
+        or struct.unpack_from("<i",check,4)[0]<0
+        or head[8:40]!=check[8:40] or head[48:]!=check[48:]):
+        return None,"SHM: frame changed during read"
+    return {"type":"frame","width":width,"height":height,"step":width*(bits//8),
+            "encoding":"mono16" if bits==16 else "mono8","big":big,
+            "sequence":seq,"data":base64.b64encode(payload).decode("ascii")}, "SHM"
+
+def emit(obj):
+    print("KCAM1 "+json.dumps(obj,separators=(",",":")),flush=True)
+
+def main():
+    name=SOURCES[sys.argv[2]]
+    path="/dev/shm/kuka@"+name
+    fd=os.open(path,os.O_RDONLY)
+    try:
+        # Establish a baseline; don't present an old cached frame on connect.
+        initial=os.pread(fd,HEADER,0)
+        last_sequence=struct.unpack_from("<Q",initial,8)[0] if len(initial)==HEADER else None
+        heartbeat=time.monotonic()
+        next_poll=0.0
+        next_status=0.0
+        last_at=None
+        emit({"type":"status","text":"SHM: "+name+" (read only)"})
+        while time.monotonic()-heartbeat<8:
+            if select.select([sys.stdin],[],[],0.1)[0]:
+                line=sys.stdin.readline()
+                if not line or line.strip()=="stop": break
+                if line.strip()=="ping": heartbeat=time.monotonic()
+            now=time.monotonic()
+            if now<next_poll: continue
+            next_poll=now+0.5
+            obj,status=read_snapshot(fd,last_sequence)
+            if obj:
+                seq=obj["sequence"]
+                if last_at is not None and last_sequence is not None and seq>last_sequence:
+                    fps=(seq-last_sequence)/(now-last_at)
+                    status="SHM: source ~{:.1f} FPS / seq {}".format(fps,seq)
+                else:
+                    status="SHM: seq "+str(seq)
+                last_sequence=seq
+                last_at=now
+                emit({"type":"status","text":status})
+                emit(obj)
+            elif now>=next_status:
+                emit({"type":"status","text":status})
+                next_status=now+1.5
+    finally:
+        os.close(fd)
+
+if __name__=="__main__":
+    main()
+'''
+
+
 def decode_frame(obj):
     """Return a PIL image, respecting ROS row padding and byte order."""
     import numpy as np
@@ -150,7 +244,8 @@ class Stream:
         try:
             ch=self.reader.open_control_channel()
             ch.settimeout(4)
-            ch.exec_command(_remote_python(self.reader.namespace,REMOTE,(self.suffix,)))
+            source=SHM_REMOTE if self.suffix in SHM_SOURCES else REMOTE
+            ch.exec_command(_remote_python(self.reader.namespace,source,(self.suffix,)))
             buf=b""
             next_ping=0
             while not self.stop.is_set() and self.reader.is_ready():
@@ -214,11 +309,11 @@ class CameraPreview:
         self.start_button=ttk.Button(bar,text="Подключить",command=self.start)
         self.start_button.pack(side="left",padx=4)
         ttk.Button(bar,text="Остановить",command=self.stop).pack(side="left")
-        self.message=tk.StringVar(value="Выберите источник. QR: публикация включается на время просмотра. До 2 кадров/с.")
+        self.message=tk.StringVar(value="QR: публикация на время просмотра. 3D: Shared Memory, только чтение. До 2 кадров/с.")
         ttk.Label(self.window,textvariable=self.message,wraplength=810,padding=8).pack(fill="x")
         self.image=tk.Label(self.window,bg="#15212b",fg="#eeeeee",text="Нет изображения")
         self.image.pack(fill="both",expand=True,padx=10,pady=10)
-        ttk.Label(self.window,text="Диагностика: один оператор QR-публикации; не используйте параллельно штатный просмотр. 16/32-bit: автоматическая шкала яркости. Кадр не является сигналом безопасности.",wraplength=810,padding=8).pack(fill="x")
+        ttk.Label(self.window,text="Диагностика: один оператор QR-публикации; не используйте параллельно штатный просмотр. 16/32-bit: автоматическая шкала яркости. RGB: формат цвета ещё не проверен. Кадр не является сигналом безопасности.",wraplength=810,padding=8).pack(fill="x")
         self.timer=self.window.after(100,self.tick)
     def start(self):
         if self.stream and self.stream.thread.is_alive(): return
