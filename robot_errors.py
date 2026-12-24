@@ -161,17 +161,98 @@ def diagnostic_report(ros, mqtt, now, wall_now):
     return result
 
 
+class ResetObservation:
+    """Observe reported status during a physical reset attempt; never send commands."""
+    FIELDS = ("rst_on", "raw_error_code", "error_code", "error_type",
+              "touch_edge_on", "localizer_normal")
+    DURATION = 30.0
+
+    def __init__(self):
+        self.started = None
+        self.baseline = None
+        self.last = None
+        self.last_received = None
+        self.events = deque(maxlen=100)
+        self.samples = 0
+        self.reset_seen = False
+
+    def start(self, record, now):
+        self.__init__()
+        self.started = now
+        if record is not None:
+            data, received = record
+            if source_age(received, now, 2)[1]:
+                self.baseline = self.snapshot(data)
+
+    @classmethod
+    def snapshot(cls, data):
+        return tuple(data.get(field) for field in cls.FIELDS)
+
+    def observe(self, data, received):
+        if self.started is None or not self.started < received <= self.started + self.DURATION:
+            return
+        if self.last_received is not None and received <= self.last_received:
+            return
+        state = self.snapshot(data)
+        self.samples += 1
+        self.last_received = received
+        if data.get("rst_on") is True:
+            self.reset_seen = True
+        if state != self.last:
+            self.events.append((received, state))
+        self.last = state
+
+    @classmethod
+    def format_state(cls, snapshot):
+        if snapshot is None:
+            return "нет свежих данных"
+        parts = []
+        for field, value in zip(cls.FIELDS, snapshot):
+            if field in ("raw_error_code", "error_code", "error_type"):
+                value = code_text(value)
+            elif value is None:
+                value = "нет данных"
+            parts.append(f"{field}: {value}")
+        return " · ".join(parts)
+
+    def report(self, now):
+        if self.started is None:
+            return ("Нажмите «Наблюдать Reset (30 с)», чтобы записать телеметрию "
+                    "до и после штатного сброса. Команда роботу не отправляется.")
+        elapsed = max(0, now - self.started)
+        result = ["Наблюдение " + (f"активно; осталось {max(0, self.DURATION-elapsed):.0f} с"
+                  if elapsed < self.DURATION else "завершено"),
+                  f"Новых сообщений /status: {self.samples}",
+                  "rst_on=true: " + ("наблюдался" if self.reset_seen else
+                                      "не наблюдался (короткий импульс мог быть пропущен)"),
+                  "", "До начала: " + self.format_state(self.baseline),
+                  "Последняя выборка: " + self.format_state(self.last)]
+        if self.last_received is None:
+            result.append("Нет новых данных; результат сброса неизвестен.")
+        else:
+            result.append("Актуальность последней выборки: " + source_age(self.last_received, now, 2)[0])
+        result.extend(["", "Изменения состояния:"])
+        for received, snapshot in self.events:
+            result.append(f"+{received-self.started:.2f} с  " + self.format_state(snapshot))
+        result.extend(["", "Только наблюдение. Даже нулевые коды не подтверждают "
+                       "устранение аппаратной неисправности или разрешение движения."])
+        return "\n".join(result)
+
+
 class ErrorHistory:
     """Bounded history of changes in observed raw/processed ROS error codes."""
     def __init__(self):
         self.entries = deque(maxlen=200)
         self.previous = {}
+        self.reset_observation = ResetObservation()
 
     def reset(self):
         self.entries.clear()
         self.previous.clear()
+        self.reset_observation = ResetObservation()
 
     def observe(self, data, now):
+        self.reset_observation.observe(data, now)
         for field in ("raw_error_code", "error_code", "error_type"):
             value = data.get(field)
             if not valid_code(value):
@@ -204,11 +285,20 @@ class RobotErrorsDialog:
         self.current = self._text_tab(tabs, "Текущие сообщения")
         self.history = self._text_tab(tabs, "Наблюдавшиеся коды ROS")
         self.equipment = self._text_tab(tabs, "Состояние оборудования")
+        self.reset_view = self._text_tab(tabs, "Наблюдение Reset")
         bar = ttk.Frame(body)
         bar.pack(fill="x", pady=(8, 0))
         ttk.Button(bar, text="Копировать отчёт", command=self.copy).pack(side="left")
+        ttk.Button(bar, text="Наблюдать Reset (30 с)", command=self.observe_reset).pack(side="left", padx=8)
         ttk.Button(bar, text="Закрыть", command=self.window.destroy).pack(side="right")
         self.last = {}
+
+    def observe_reset(self):
+        import time
+        now = time.monotonic()
+        self.app.error_history.reset_observation.start(self.app.ros_messages.get("status"), now)
+        self.tabs.select(3)
+        self.update(now)
 
     def show_equipment(self):
         self.tabs.select(2)
@@ -245,6 +335,7 @@ class RobotErrorsDialog:
         self.last[view] = text
 
     def update(self, now):
+        self._replace(self.reset_view, self.app.error_history.reset_observation.report(now))
         self._replace(self.equipment, self.app.equipment_monitor.report(now, self.app.ros_messages))
         groups = diagnostic_report(self.app.ros_messages, self.app.messages, now, datetime.now(timezone.utc))
         lines = []
@@ -261,4 +352,5 @@ class RobotErrorsDialog:
 
     def copy(self):
         self.window.clipboard_clear()
-        self.window.clipboard_append(self.current.get("1.0", "end-1c") + "\n\n" + self.history.get("1.0", "end-1c") + "\n\n" + self.equipment.get("1.0", "end-1c"))
+        self.window.clipboard_append(self.current.get("1.0", "end-1c") + "\n\n" + self.history.get("1.0", "end-1c") + "\n\n" + self.equipment.get("1.0", "end-1c") + "\n\n" + self.reset_view.get("1.0", "end-1c"))
+
