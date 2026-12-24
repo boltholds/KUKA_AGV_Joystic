@@ -1,4 +1,4 @@
-"""Read-only, rate-limited ROS camera preview over the existing SSH session."""
+"""Rate-limited camera diagnostics; QR publication enabled only during preview."""
 import base64
 import json
 import queue
@@ -24,6 +24,7 @@ import base64,json,select,sys,time
 import rclpy
 from rclpy.qos import QoSProfile,QoSReliabilityPolicy,QoSDurabilityPolicy
 from sensor_msgs.msg import Image
+from std_msgs.msg import Int8
 ns, suffix = sys.argv[1:3]
 topic=ns+"/"+suffix
 def emit(obj):
@@ -48,7 +49,15 @@ sub=node.create_subscription(Image,topic,cb,qos)
 emit({"type":"status","text":"Subscribed: "+topic})
 heartbeat=time.monotonic()
 next_status=0.0
+mode={"decoder/DownQRCameraImage":1,"decoder/UpQRCameraImage":2}.get(suffix)
+mode_topic=ns+"/decoder/img_publish_mode"
+mode_pub=None
+mode_sent=False
+started=time.monotonic()
 try:
+    if mode is not None:
+        mode_pub=node.create_publisher(Int8,mode_topic,10)
+        emit({"type":"status","text":"Waiting for QR publication control"})
     while rclpy.ok() and time.monotonic()-heartbeat<8:
         if select.select([sys.stdin],[],[],0)[0]:
             line=sys.stdin.readline()
@@ -56,12 +65,32 @@ try:
             if line.strip()=="ping": heartbeat=time.monotonic()
         rclpy.spin_once(node,timeout_sec=0.1)
         now=time.monotonic()
+        if mode_pub is not None and not mode_sent:
+            # Wait for DDS discovery; never send mode to an unknown subscriber.
+            if node.count_publishers(mode_topic)>1:
+                raise RuntimeError("Another QR mode publisher exists; close other camera controls")
+            if now-started>=0.5 and mode_pub.get_subscription_count()>0:
+                mode_pub.publish(Int8(data=mode))
+                mode_sent=True
+                emit({"type":"status","text":"QR publication requested: "+str(mode)})
+            elif now-started>=6:
+                raise RuntimeError("QR publication control subscriber not discovered")
         if now>=next_status:
-            emit({"type":"status","text":"Publishers: "+str(node.count_publishers(topic))})
+            if mode_pub is None or mode_sent:
+                emit({"type":"status","text":"Publishers: "+str(node.count_publishers(topic))})
             next_status=now+3
 finally:
-    node.destroy_node()
-    rclpy.shutdown()
+    try:
+        if mode_sent and rclpy.ok():
+            if node.count_publishers(mode_topic)<=1:
+                mode_pub.publish(Int8(data=0))
+                # Give reliable DDS time to transmit before tearing down publisher.
+                time.sleep(0.5)
+            else:
+                print("Another QR control publisher appeared; mode reset skipped",file=sys.stderr,flush=True)
+    finally:
+        node.destroy_node()
+        if rclpy.ok(): rclpy.shutdown()
 '''
 
 
@@ -155,7 +184,14 @@ class Stream:
             self.status=str(exc)[:800]
         finally:
             if ch is not None:
-                try: ch.sendall(b"stop\n")
+                try:
+                    ch.sendall(b"stop\n")
+                    # Drain output so the remote finally block can complete.
+                    deadline=time.monotonic()+3
+                    while not ch.exit_status_ready() and time.monotonic()<deadline:
+                        if ch.recv_ready(): ch.recv(65536)
+                        if ch.recv_stderr_ready(): ch.recv_stderr(4096)
+                        time.sleep(.025)
                 except Exception: pass
                 ch.close()
 
@@ -178,11 +214,11 @@ class CameraPreview:
         self.start_button=ttk.Button(bar,text="Подключить",command=self.start)
         self.start_button.pack(side="left",padx=4)
         ttk.Button(bar,text="Остановить",command=self.stop).pack(side="left")
-        self.message=tk.StringVar(value="Выберите источник. До 2 кадров/с; настройки камеры не меняются.")
+        self.message=tk.StringVar(value="Выберите источник. QR: публикация включается на время просмотра. До 2 кадров/с.")
         ttk.Label(self.window,textvariable=self.message,wraplength=810,padding=8).pack(fill="x")
         self.image=tk.Label(self.window,bg="#15212b",fg="#eeeeee",text="Нет изображения")
         self.image.pack(fill="both",expand=True,padx=10,pady=10)
-        ttk.Label(self.window,text="16/32-bit: автоматическая шкала яркости, не измерение расстояния. Кадр не является сигналом безопасности.",wraplength=810,padding=8).pack(fill="x")
+        ttk.Label(self.window,text="Диагностика: один оператор QR-публикации; не используйте параллельно штатный просмотр. 16/32-bit: автоматическая шкала яркости. Кадр не является сигналом безопасности.",wraplength=810,padding=8).pack(fill="x")
         self.timer=self.window.after(100,self.tick)
     def start(self):
         if self.stream and self.stream.thread.is_alive(): return
