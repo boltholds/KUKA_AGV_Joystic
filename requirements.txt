@@ -4,3 +4,4 @@ python-dotenv>=1,<2
 pynng>=0.7,<1
 
 numpy>=1.24,<3
+Pillow>=10,<13
