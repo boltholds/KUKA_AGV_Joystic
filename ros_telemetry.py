@@ -11,14 +11,19 @@ from ros_telemetry_bridge import PREFIX, TOPICS
 
 DEFAULT_NS = "/nsid_9c_04_b6_38_05_87"
 STALE_SECONDS = {"status": 5, "base_control_status": 5, "battery": 15,
-                 "localizer_pose": 5, "app_running_status": 10}
+                 "localizer_pose": 5, "app_running_status": 10,
+                 "KeyPartStatus": 20, "keypart": 20, "camera": 20, "planningStatus": 5}
 MAX_LINE = 512_000
 
 
 def remote_command(namespace):
+    source = Path(__file__).with_name("ros_telemetry_bridge.py").read_text(encoding="utf-8")
+    return _remote_python(namespace, source)
+
+
+def _remote_python(namespace, source, args=()):
     if not re.fullmatch(r"/[A-Za-z0-9_]+(?:/[A-Za-z0-9_]+)*", namespace):
         raise ValueError("Invalid ROS namespace")
-    source = Path(__file__).with_name("ros_telemetry_bridge.py").read_text(encoding="utf-8")
     setup = (
         "source /opt/ros/foxy/setup.bash && "
         "export ROS_DOMAIN_ID=42 && "
@@ -34,6 +39,7 @@ def remote_command(namespace):
         ':/catkin_ws/host/usr/lib/linux-gnu/openblas-serial'
         ':/catkin_ws/host/usr/lib/linux-gnu/openblas-openmp" && '
         "exec python3 -u -c " + shlex.quote(source) + " " + shlex.quote(namespace)
+        + "".join(" " + shlex.quote(arg) for arg in args)
     )
     # Use existing permissions only; never prompt for sudo or change sudoers.
     command = "docker exec -i ros2runtime /bin/bash -c " + shlex.quote(setup)
@@ -58,6 +64,10 @@ def parse_line(line):
         age = obj.get("sample_age")
         if type(age) not in (int, float) or not math.isfinite(age) or age < 0:
             return None
+        if "sample_time" in obj or "sequence" in obj:
+            ts,seq=obj.get("sample_time"),obj.get("sequence")
+            if type(ts) not in (int,float) or not math.isfinite(ts) or ts<0 or type(seq) is not int or seq<1:
+                return None
         return obj
     except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
         return None
@@ -69,6 +79,8 @@ class SSHReader:
         self.password = password
         self.offer = offer
         self.stop = threading.Event()
+        self._transport = None
+        self._ready = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
 
     def start(self):
@@ -76,6 +88,23 @@ class SSHReader:
 
     def close(self):
         self.stop.set()
+        self._ready.clear()
+
+    def is_ready(self):
+        transport = self._transport
+        return bool(not self.stop.is_set() and self._ready.is_set() and transport is not None
+                    and transport.is_active() and transport.is_authenticated())
+
+    def open_control_channel(self):
+        # Called from a worker thread, never the Tk event loop.
+        transport = self._transport
+        if not self.is_ready() or transport is None:
+            raise RuntimeError("ROS 2 SSH connection is not ready")
+        channel = transport.open_session(timeout=7)
+        if not self.is_ready() or self._transport is not transport:
+            channel.close()
+            raise RuntimeError("ROS 2 SSH connection changed during channel setup")
+        return channel
 
     def run(self):
         client = None
@@ -97,6 +126,7 @@ class SSHReader:
             if self.stop.is_set():
                 return
             transport = client.get_transport()
+            self._transport = transport
             transport.set_keepalive(5)
             channel = transport.open_session(timeout=7)
             channel.settimeout(4)
@@ -126,7 +156,8 @@ class SSHReader:
                             ready = True
                             self.offer("status", "ROS 2 reader connected — waiting for samples")
                         elif ready:
-                            self.offer("sample", (obj["topic"], obj["data"], time.monotonic() - obj["sample_age"]))
+                            if obj["topic"] == "status": self._ready.set()
+                            self.offer("sample", (obj["topic"], obj["data"], time.monotonic() - obj["sample_age"], obj.get("sample_time"),obj.get("sequence")))
                     if len(buffer) > MAX_LINE:
                         raise RuntimeError("Oversized ROS telemetry line")
                 if channel.exit_status_ready() and not channel.recv_ready():
@@ -138,6 +169,8 @@ class SSHReader:
             if not self.stop.is_set():
                 self.offer("ended", str(exc))
         finally:
+            self._ready.clear()
+            self._transport = None
             self.password = None
             if channel is not None:
                 channel.close()
@@ -161,6 +194,7 @@ def summary(records, now, display):
             ("Error code", "error_code", ""), ("Time sync fault", "timesync_fault", ""),
             ("Controller offline", "controller_offline", ""), ("Odometry timeout", "odom_timeout", ""),
         ],
+        "planningStatus": [(k, k, "") for k in ("task_id", "task_status", "safe_status", "error_code", "remote_control_status")],
         "battery": [],
         "localizer_pose": [("Map ID", "map_id", ""), ("Quality", "quality", "")],
         "app_running_status": [("Device number", "device_number", ""), ("Current map", "current_map", ""),
@@ -178,8 +212,10 @@ def summary(records, now, display):
         lines.append(f"{kind}: {marker} · sample received {age:.1f}s ago")
         if kind == "status" and data.get("localizer_normal") is not True:
             lines.append("  Position not localized — do not use for navigation.")
-        for label, key, unit in fields[kind]:
+        for label, key, unit in fields.get(kind, []):
             lines.append(f"  {label}: {display(data.get(key), unit)}")
+        if kind in ("KeyPartStatus", "keypart", "camera"):
+            lines.append("  Latest report only; see equipment status for per-device data.")
         if kind == "battery":
             # Keep vendor field names until the exact firmware schema is verified.
             for key, value in data.items():

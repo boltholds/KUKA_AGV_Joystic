@@ -1,104 +1,458 @@
-# KUKA AGV Joystick
+# KUKA AGV Control Station
 
-Python/Tkinter desktop prototype for testing differential-drive joystick input and observing VDA 5050 MQTT and native ROS 2 telemetry over SSH.
+Windows Python/Tkinter cockpit for the KUKA test bench. The desktop has no
+simulation mode: map position and graphs are based on received telemetry.
+MQTT subscribes only; ROS telemetry uses the existing authenticated SSH
+transport to the robot's ROS 2 Foxy container. No commands are sent simply
+by connecting. The manual path is a commissioning aid, not a safety-rated
+controller or replacement for an approved manual control device.
 
-**Motion is simulated only.** Both telemetry clients are read-only: the MQTT client subscribes, and the temporary ROS 2 reader only subscribes to diagnostic topics. No orders, velocity commands or instant actions are published. This prototype is not a safety controller or a replacement for an approved manual control device.
-
-## Windows 11
-
-Install Python 3 with Tcl/Tk, then run in PowerShell:
-
-```powershell
-py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe kuka_joystick.py
-```
-
-Enter the broker address and numeric robot serial number. Optional MQTT credentials can be entered in memory; do not commit credentials. The connection uses TCP port 1883 and MQTT 3.1.1. Use only a trusted, authorized local network.
-
-- Hold Space and use WASD, or drag the virtual joystick.
-- Release the mouse or Space to center input.
-- Reset simulation to clear the virtual trajectory.
-- Connect to the broker to observe VDA connection, state, visualization and factsheet topics. The broker subscription status is separate from the robot's reported connection state.
-- The **VDA state** tab shows operating mode, battery, position, velocity, localization, order/node IDs, diagnostic safety fields and errors when provided. Missing fields are shown as unknown.
-- The **VDA JSON** tab exposes the complete latest parsed object for each selected topic; **Copy JSON** copies it without dropping vendor-specific fields.
-- Retained messages are labeled separately. State older than 75 seconds and visualization older than 5 seconds are marked stale based on receipt time or source timestamp. These display-only thresholds are configurable in the source; they are not safety timeouts. Connection is a last-reported event, not an independent heartbeat. The local PC must have an accurate clock for source timestamp checks.
-- No motion message is sent. Simulated trajectory and reported robot position are separate.
-
-### Capture a real state message
-
-With Mosquitto CLI installed, run in Windows CMD (replace the examples with your own broker and serial):
+## Start
 
 ```cmd
-mosquitto_sub -h BROKER_IP -p 1883 -t "uagv/v2/kuka/ROBOT_SERIAL/state" -C 1 -W 65
+python -m pip install -r requirements.txt
+copy .env.example .env
+notepad .env
+python kuka_joystick.py
 ```
 
-The topic layout and field extraction accommodate the observed KUKA v2 topics with 1.1 and 2.0 payloads; raw payloads are preserved as parsed JSON. The 65-second wait accommodates a 30-second state reporting period. A timeout does not imply that the robot is offline. Do not send an order to force a state response.
+Copy the template only if you do not already have a local .env. Set
+KUKA_ROBOT_HOST, KUKA_ROBOT_ID (numeric VDA serial), KUKA_SSH_USER,
+KUKA_ROS_NAMESPACE and KUKA_SSH_PASSWORD. KUKA_MQTT_HOST defaults to the robot
+host. Use quotes for passwords containing spaces or #. Process env overrides
+the corresponding fields without shell expansion. The password is read for
+the matching configured SSH host/user/namespace. An explicitly empty password
+uses an existing SSH key/agent; an absent password prompts. The .env is
+plaintext and ignored by Git; don't sync it to shared folders.
 
-## Native ROS 2 telemetry over SSH
+- **Application → Settings**: edit target, MQTT credentials and optional
+  one-connection SSH password override in memory. Disconnect first to change
+  settings. The file is never rewritten by the application.
+- **Connect**: initiates ROS SSH and MQTT telemetry connections. The same
+  button becomes Disconnect. Connection states remain separate.
+- **Application → Diagnostics**: complete raw ROS/VDA JSON, status and
+  control log with copy actions.
+- **Live telemetry**: battery, voltage, reported linear/angular velocities,
+  both wheel feedback channels, lift height and tray angle, with rolling
+  30-second traces. Missing/stale values display as unavailable, not zero.
+  Wheel and actuator fields retain reported units where firmware units are
+  unverified. These are diagnostic reports, not a safety indicator.
 
-The Windows application does not need ROS 2, WSL or a server installed on the robot.
-It launches a temporary Python subscriber inside the existing `ros2runtime` Docker container.
-The executable source is sent through SSH; no robot configuration or persistent service is modified.
+### SSH prerequisites
 
-1. From Windows PowerShell, check the robot's SSH host key against its trusted fingerprint before accepting it:
-   ```powershell
-   ssh kuka@192.168.1.208
-   ```
-   This records the key in the Windows OpenSSH known_hosts file. The application rejects unknown or changed host keys.
-2. In that SSH session, check whether you already have permission to access the container:
-   ```bash
-   docker inspect ros2runtime >/dev/null && echo Docker_OK
-   ```
-   If ordinary Docker access is unavailable, the application can use existing passwordless `sudo -n docker` permission. If neither works, report the error; do not modify sudoers or Docker group membership just for this prototype. Exit the SSH session.
-3. Pull the latest version, install requirements, and run the joystick. Enter the SSH host, user and ROS namespace. Defaults match this particular development robot:
-   - SSH: `kuka@192.168.1.208`
-   - Domain: `42`
-   - Namespace: `/nsid_9c_04_b6_38_05_87`
-4. Click **Connect ROS 2**. Enter the SSH password, or leave it blank if your existing SSH key/agent is configured. The password is not saved. MQTT and ROS can be connected independently.
-5. The **ROS 2 state** tab shows reported mode, readiness, diagnostic safety flags, position, velocity, controller status, localization, battery fields and application status. **ROS 2 JSON** shows the full received message for each topic; copy it to troubleshoot vendor-specific schemas.
+The app rejects unknown or changed host keys; verify the robot's fingerprint
+using the trusted device documentation before accepting in OpenSSH.
+The user must already have authorized access to the ros2runtime container
+via Docker or existing passwordless sudo -n docker permission. The app does
+not change sudoers, robot firmware or persistent configuration.
 
-Subscribed ROS topics: `status`, `base_control_status`, `battery`, `localizer_pose`, `app_running_status`. The bridge uses best-effort/volatile subscriptions and sends new samples up to twice per second. It expires on SSH input closure or loss of the client heartbeat (12 seconds). Data age is based on callback receipt and local reception; source sensor timestamps are not independently validated. Stale data is marked and the cache is cleared on disconnect. The diagnostic flags are not safety-rated. Coordinates may be invalid while localization is false. Battery fields are displayed with firmware-native names until their schema is confirmed.
+## Manual commissioning
 
-This integration targets the previously inspected KUKA ROS 2 Foxy container; a live test with the actual robot is still required. For connection errors, check the SSH fingerprint, Docker access, namespace and the error text under the SSH controls. No mode or map change is needed for reading.
+Select Real bench (default) for keyboard WASD or mouse joystick, Real all
+for keyboard WASD/Q/E/up/down with one active axis, Real tray for Q/E, or
+Real lift for up/down. Confirm the rated unloaded restrained stand, clear
+hazard areas, verified independent safeguards and operator-attended hardware
+E-stop. Connect, then explicitly prepare. In Real all select an axis and
+press again after READY; a new task requires the preceding task to report rest.
+No auto-start on connection. Lift requests are complete cycles; releasing the
+key or losing SSH cannot cancel an accepted lift cycle. Do not rely on the UI
+clear-input action as a hardware stop. Real chassis settings remain capped
+at 0.03 m/s and 0.03 rad/s with unchanged acceleration and lease/zero-request
+logic. Continuous physical input checking is supported on Windows; the
+separate Bench pulse window remains bounded. Do not operate without
+independent approved safeguards. The remote guards and transport are
+unchanged by the cockpit redesign.
 
-## Motor lab (isolated simulation)
+## Robot-up map and draft waypoints
 
-The `MotorController` is a local command model. The `SimulatedPublisher` is an
-in-memory test sink with a bounded 200-frame history, with **no ROS publisher,
-network transport or hardware output**. The simulation runs even with SSH and MQTT
-disconnected. No vendor command fields are guessed.
+The robot stays upright at screen centre. The viewport applies the inverse
+reported heading and position to all world coordinates. The SVG icon is a
+stylized top view fitted inside the 980 × 650 mm chassis extent from the
+supplied KUKA configuration. Both the localized and provisional robot-up
+point-cloud views scale it in pixels per metre with the grid and zoom.
+The schematic assumes the reported pose is the chassis centre; the outline
+is not a CAD collision model, payload footprint or safety field. The
+unregistered raster views deliberately show no localized robot. The real trajectory
+comes from fresh localized RobotStatus samples (agv_x/y/h); no extrapolation
+or simulated movement is used. If localization or map ID becomes unavailable,
+the map freezes with an explicit label. On map/target changes, drafts and
+trajectory are cleared. Zoom with the buttons or mouse wheel.
 
-- Hold Space + WASD, or press and drag the joystick pad, to enable simulation input.
-  Release the deadman, press Escape, use **Stop simulation**, or leave the active
-  window to set the simulated output to zero. **Reset simulation / center** also resets
-  the simulated trajectory.
-- The worker runs independently of Tk at approximately 20 Hz. If GUI input heartbeats
-  stop for 250 ms, the simulated output is set to zero; input must be released before
-  it can become active again. This is a desktop simulation watchdog, not a safety-rated
-  or real-time controller. Operating-system scheduling can delay it.
-- Simulation limits: 0.30 m/s linear, 0.80 rad/s angular, 0.40 m/s² linear ramp and
-  1.20 rad/s² angular ramp. These are illustrative values for the virtual model only,
-  not verified settings for physical motion. Release/watchdog stop immediately in the
-  model and does not simulate physical braking distance.
-- Open **Motor lab** to compare requested and limited simulated velocities, inspect the
-  latest local command frames, and separately see reported KUKA wheel speeds and
-  currents from the existing read-only ROS 2 status subscription. Vendor wheel fields
-  retain raw names and units. Old samples are labeled stale.
-- A physical motor transport remains unimplemented pending verified semantics,
-  approved enable/stop behavior and a manufacturer-supported commissioning procedure.
+The Connect button also starts a read-only NNG subscriber at
+`tcp://<Robot SSH host>:5573` (native mapping preview, no additional SSH login).
+Install the updated requirements first. While the native mapper is active,
+the Navigation panel reports received frames and their age. **Map → Save NNG
+samples…** exports up to 10 latest complete messages (32 MiB total, maximum
+16 MiB per frame) plus up to 8 recent non-empty grid messages (separate 32 MiB budget) to a local ZIP with a manifest. Grid messages remain captured even after ordinary frames rotate out. Diagnostics → NNG mapping
+shows counters and a hex prefix. Disconnect stops the subscriber and retains
+the last capture until a new connection or target change. The NNG reader sends no mapping commands. The observed `protobuf/map_raw` envelope contains repeated XY float32
+records. Ten captured stationary frames decoded successfully (1016–2116
+points per frame). Navigation automatically shows the latest decoded point
+cloud when **SLAM preview** is checked; uncheck it for the original localized
+map. The preview freezes when its last decoded frame is older than three
+seconds. Its center and orientation use the pose-shaped field provisionally;
+its moving-pose semantics, units and transformation into the global map
+still need verification. Points are sensor/map preview samples, not occupied
+cells or evidence of free space. Draft waypoint clicks are disabled in this
+view; no routes are dispatched and no map data is sent back to the robot.
 
-## Self-test
+The recovered MapStreamMessage schema also decodes grid dimensions, resolution,
+offset, map bytes, global flag and QR/reflector features. If the raster has
+exactly width × height bytes it is shown as an unregistered grayscale image
+(no robot icon or route overlay). Actual live raster payloads have not yet
+been observed; synthetic tests exercise this path. Unknown encoding is not
+interpreted. **Map → Stationary cloud accumulation** optionally combines
+quantized XY samples at an approximately unchanged provisional pose
+(bounded to 12,000 points; resets on pose change or data gap).
+Reset it explicitly between mapping sessions. This is diagnostic only,
+not moving-frame registration or an occupancy map.
+
+**Map → Open saved KUKA map (YAML/PGM)…** opens an offline grayscale raster
+from a flat OEM YAML and sibling P5 PGM. Extract the map archive into a
+directory, then select the YAML. Click to mark local draft points; undo/clear
+and export a separate unregistered preview JSON. Use **Place robot reference**
+and click the image to place a manual 980 × 650 mm chassis mockup; rotate with
+the ±15° buttons (image-up reference heading). Its metric size follows the
+raster scale/resizing and the 1 m ruler. The mockup is not a localized pose,
+a clearance check or included in exported routes. It cannot be imported as a
+VDA mission and no robot pose or map ID is inferred from the filename.
+
+The SLAM layer is prepared for an occupancy-grid adapter. Use **Map → Import occupancy map**
+for a local JSON file with this schema (illustrative data only):
+
+```json
+{
+  "map_id": "example_room",
+  "width": 3,
+  "height": 2,
+  "resolution": 0.05,
+  "origin": [0.0, 0.0, 0.0],
+  "data": [100, 100, -1, 0, 0, 100]
+}
+```
+
+Data is row-major from the grid origin, resolution in metres, origin
+[x,y,yaw] in the same frame as the reported pose. The layer shows occupied
+cells (>=50); unfilled space is not proof of traversability. Only a matching
+reported map ID permits the imported layer to display. Extremely dense maps
+may show a truncated layer until zoomed in. There is no collision checking,
+path planning or autonomous dispatch.
+
+Click on a fresh localized map frame to create a numbered **local draft**
+waypoint; straight connecting lines are only a preview, not a planned path.
+Menu Map provides clear and JSON export of draft world coordinates. No
+point publication, ROS action, VDA order or navigation task is sent.
+A future integration must verify the live map source, frame, route planning
+and approved robot task interface separately.
+
+## Native mapping control
+
+Open **Navigation → Mapping…** (also Map → Mapping control). This separate
+modal panel uses the existing SSH session; the NNG preview remains receive-only.
+Enter the exact map name, app ID and map ID. The initial values
+`TechVill_Lab_01 / 1 / 1` are from the previously observed test session,
+not inferred from the current robot. Confirm or change them before commands.
+Use a new name for a new map and retain a backup of existing robot maps.
+
+- Refresh status calls `MappingModuleStatus` and displays raw status/progress.
+- Start Mapping sends OEM command 1 only when the module reports idle.
+- Stop Mapping sends OEM command 2 only when mapping reports active and the
+  app ID matches. For an existing session, confirm its original name/map ID
+  manually; status cannot verify those fields.
+- Generate Map sends OEM command 3 only after an accepted Stop for the same
+  identity/SSH session and fresh idle status. Start/Generate refuse a name
+  already present under /opt/robot/map. Unknown state or timeout does not retry.
+  If this firmware reports a different stopped state, inspect the raw status.
+- Save Map reads matching native files (PGM, YAML, XML, PNG, JSON) from
+  /opt/robot/map and saves a local ZIP (16 MiB maximum, no overwrite).
+  If an 8-bit P5 PGM exists, the panel shows its native raster without
+  registration to the robot's global coordinates.
+
+An accepted service response does not imply mapping/generation has finished;
+refresh status and verify files. The panel does not start automatic traversal,
+move the chassis, switch maps, modify configuration or dispatch tasks.
+Mapping can continue after closing the panel or disconnecting. Use the existing
+OEM approved supervised mapping workflow; the manual bench mode remains
+unchanged and is not a room-navigation mode. The live preview is the latest
+native mapper point frame and does not synthesize an accumulated occupancy map.
+Full native map generation/export still requires verification on the robot.
+
+## Offline verification
+
+```cmd
+python kuka_joystick.py --self-test
+```
+
+Tests include ROS/MQTT decoding, connection configuration, existing manual
+control leases and guards, viewport transformations, occupancy-map validation,
+local draft isolation and stale telemetry. Legacy isolated simulator modules
+remain as offline regression-test fixtures; they are not instantiated by the
+desktop app. Real hardware and Windows Tk rendering require separate testing.
+
+## VDA 5050 mission preparation
+
+**VDA 5050 → Route & lift tasks…** opens the local mission editor. In a
+verified localized map frame, click the desired points and then choose
+**Use map points**. Alternatively enter explicitly measured map coordinates
+for an offline draft. Select a visit, choose Transit, Lift up or Lift down,
+and press Update. Repeat transit appends a previously selected point without
+repeating its lift intent; reorder visits to return through junctions.
+Save/Open mission draft preserves the map ID, point IDs and visit order.
+Even/odd sequence IDs prepare node/edge ordering, but the JSON is a custom
+local draft format, not a publishable VDA 5050 order.
+
+The second tab shows the connection, current VDA state/map ID and exactly
+the advertised factsheet actions (including scopes and parameters). Export
+VDA reports saves the received evidence, including retained status and sample
+age. Broker connection alone does not establish that the AGV is online.
+A retained report is not evidence of live state.
+
+**VDA 5050 → Native SLAM mapping…** opens the existing native KUKA mapping
+panel. VDA map-management actions concern prepared maps; they are not a
+standard interface to start lidar SLAM recording. Continue mapping via the
+native panel and NNG preview. The SLAM preview is provisional and cannot
+be used as route coordinates.
+
+No action names or parameters are guessed: VDA pick/drop actions can have
+vendor- and station-dependent behavior; they are not automatically equivalent
+to LoadTray. No map activation, VDA order publish, automatic lift or driving
+is enabled by this release. Before adding dispatch, verify a generated and
+registered map, matching ROS/VDA frame and graph, firmware action capabilities,
+correct lift semantics, position accuracy, safety integration and independent
+stop behavior. Existing manual bench controls remain separate.
+
+## Reported work mode
+
+The header displays the actual reported operating mode and its source.
+Fresh ROS RobotStatus.mode is the primary controller report: 0 automatic,
+1/2 manual, 3 debug, 4 T2, 5 T1, according to the installed IDL.
+AppRunningStatus.device_status == 0xE is secondary evidence of manual mode;
+its other task states are not treated as automatic. Fresh, non-retained,
+matching VDA state reports supply operatingMode when available. Disagreement
+is shown explicitly; missing or stale data becomes unknown. This is not a
+safety indication or proof that an order can be executed.
+
+**Смена режима…** opens an operator-guided mode selection and telemetry
+confirmation dialog, disarming desktop input. It sends no mode-changing
+request: the available SwitchSchedulePlatform changes production/testing,
+not manual/automatic; the firmware's remote work-mode service has not yet
+been authenticated. CommonCMD forced-offline/restore is not assumed to be a
+work-mode selector. ConnectApp request_cmd 1/2 means connect/disconnect and its
+result only acknowledges receipt; it is not assumed to change work mode.
+Use only the approved local KUKA mode selector after
+checking commissioning conditions. No automatic orders are sent.
+
+## Offline frontier exploration preview
+
+In **Saved map**, place the manual robot reference and select **Plan exploration
+(offline)**. Blue marks the candidate centerline and viewpoint; purple marks
+the associated free/unknown boundary. The algorithm searches through exact
+white pixels only, treats gray 128 as unknown, and blocks all other shades and
+the map exterior. It uses a conservative square around the chassis
+circumscribed circle plus a 0.10 m illustrative buffer. This buffer is not
+a safety clearance or stopping-distance estimate. The observed percentage is
+the proportion of exact white and black pixels in this raster, not room coverage.
+
+The planner uses four-connected reachability and prefers a reachable viewpoint
+near a boundary. It reports when the footprint is not fully within known free
+space or no candidate is reachable. It is not a visibility model, motion
+planner, or collision certification. The preview is never exported as mission
+points or sent to VDA/ROS. A new reference position invalidates the plan.
+Actual autonomous mapping needs a verified live occupancy raster and mapper pose
+in a common frame, approved navigation integration, and validated protective
+functions on the real vehicle. The offline preview does not enable movement.
+
+## Sensor Fusion (offline)
+
+Application → **Sensor Fusion (offline)…** opens a recording-analysis window.
+Install updated requirements (NumPy). Open the JSONL or JSONL.GZ recorded from
+the four ROS topics. It reports source-timestamp rates, arrival age (where
+stamped), exact same-timestamp duplicate sensor values, stationary sample
+statistics, pose extent, and raw localization-quality tuples. Source and
+receive clocks must agree for age estimates. The unstamped extended pose
+uses receive time only. Zero variance is not an uncertainty estimate.
+
+The separate **Synthetic EKF** tab compares a deterministic artificial
+unicycle trajectory, biased odometry, and an EKF corrected by independent
+synthetic position/yaw observations. Q/R are illustrative simulation settings,
+not KUKA calibration. The real recording is never passed through the synthetic
+filter or published; dynamic calibration, independent measurements and frame
+validation are still necessary. No ROS/MQTT commands or map registration.
+
+## Auto Mapping simulation
+
+Map → Auto Mapping (simulation) opens a deterministic synthetic two-room map,
+with ray-cast observations, known-free footprint erosion, frontier candidates,
+replanning, trace, start/pause/step/reset and coverage of the raster. No commands
+or navigation targets are published; it does not operate the real robot and does
+not certify free space, braking, sensor coverage or safety. Unreachable unknown
+cells may remain. PlanningStatus is an optional read-only ROS telemetry stream;
+missing/stale records are shown as such. Reported status codes are diagnostic
+only. Live mapping and manual control remain independent existing windows.
+
+## Live SLAM exploration (preview)
+
+Connect the existing NNG subscriber while native mapping is running, then open
+Map → Live SLAM exploration (preview). The window reports native grid-frame counts.
+Freeze a fresh grid-bearing frame (up to 3 seconds old); its raster, pose, offset and
+source timestamp remain together. Point-only frames are not treated as occupancy.
+Only a bounded raw grayscale raster with at least one 0/128/255 cell and at most
+250,000 cells is accepted. Intermediate shades are unknown for planning.
+Click a reference pixel or select the **unverified** projection hypothesis (offset
+as lower-left corner, rows top-down). Plan a known-free frontier candidate using
+the same footprint erosion as offline exploration. Results are snapshot-local
+pixels, never navigation targets. No command, map switch or actuator API is used.
+The raster coding and coordinate convention require validation with an actual
+grid-bearing capture; this is not a safety or localization check.
+
+## Map Manager (offline)
+
+Map → Map Manager opens a flat native TAR.GZ/ZIP map bundle or a YAML with
+same-stem sibling files. The manager reads PGM/YAML, optional FeatureMap XML,
+VERTEX2/ROBOTLASER70/71 records and EDGE2 endpoints from textual BIN, and checks
+JSON syntax if supplied (no vendor schema or registration is implied).
+It shows saved vertices, scan endpoints and sampled rays; a captured NNG ZIP can
+be overlaid using a translation-only hypothesis anchored to a selected vertex.
+The endpoint match is a descriptive fraction of all points within 15 cm of a
+black cell (raster-cell distance), not a localization estimate or validation.
+The scan that generated a map is not independent evidence. A manual pixel or
+saved vertex can be used to preview a frontier path; unknown and non-white
+pixels remain blocked. Intermediate grays in native live raster previews are
+preserved for display and normalized to unknown only for planning; completely
+unrecognized palettes remain rejected. No map installation, navigation dispatch,
+or robot commands are available in this window.
+
+## Online Mapping (receive-only)
+
+Map → Онлайн-картография (просмотр) uses the existing NNG subscriber at
+TCP 5573. It does not start mapping, edit configuration, activate maps or
+send motion commands.
+
+- Live cloud: current mapper-local points and discrete reported pose hints;
+  optional bounded point deduplication only while the pose hint remains
+  within 5 mm / 0.005 rad of its initial anchor. Reset on gaps, pose
+  changes, reader replacement or backwards timestamps. No cross-pose fusion.
+- Native raster: exact latest fresh raster from the mapper, if present.
+  Unknown cells include intermediate gray shades. Amber pixels are
+  free/unknown boundaries, not certified reachable viewpoints.
+- Freeze a snapshot, select a manual pixel reference in the raster and
+  request a four-connected footprint-eroded frontier route (existing BFS
+  planner). No route is generated from a point-only stream.
+- Save diagnostic ZIP with original PGM bytes (if present), CSV points
+  (if present) and JSON provenance. Cloud/raster source sequences and
+  timestamps are separate, not assumed synchronized. This is not a
+  loadable navigation bundle.
+
+Live frames expire after 3 seconds. Freeze is explicitly labeled as a
+snapshot. No sensor ray origins or coordinate registration have been
+verified; scan matching, ray clearing and cross-pose probabilistic
+occupancy fusion are intentionally not enabled.
+
+## Guided SLAM (operator draft)
+
+Map → Guided SLAM (план оператора) is a separate frozen-map editor.
+Open a saved native map bundle/YAML or capture a fresh NNG native grid.
+Place a manual **Старт**, add ordered **Цели** (up to 20), then optionally
+draw allowed and forbidden polygons (up to 8 per kind; 3–24 vertices).
+Complete each polygon before planning. With no allowed polygon the entire
+raster is eligible; forbidden polygons always take precedence.
+
+A four-connected A* preview visits the goals in the selected order.
+Only exact white cells are free. The allowed mask is conservatively
+eroded at polygon boundaries and by the square chassis clearance
+(980 × 650 mm bounding circle plus illustrative 10 cm buffer).
+Unknown, intermediate grayscale, occupied cells, map exterior and
+forbidden areas are blocked for the entire assumed footprint.
+If a goal is blocked or unreachable, the planner stops at the last
+completed goal, reports the remaining goals as pending and does not
+invent a route through unknown cells. The calculation is bounded to
+250,000 raster cells and 500,000 total expansions.
+
+Every map replacement clears the annotations with confirmation:
+there is no verified cross-frame registration. A point-only NNG
+stream cannot be used for planning. Save optional JSON with pixel
+drafts and raster hash; deliberately no executable waypoints.
+No motion commands, map switching or automatic execution.
+
+### Guided execution and live observation
+
+In Guided SLAM, choose **Симуляция**, click operator goals, and choose
+**Исполнить (симуляция)**, **Пауза** or **Шаг**. This synthetic two-room
+world adds idealized ray observations after each discrete cell step.
+It recalculates a route using the updated raster before each step.
+For goals not yet reachable, it can approach a reachable cell closer to
+the selected goal, without moving into unknown cells or choosing any
+unrequested room/frontier. If blocked or no closer point exists it waits
+for another operator decision. A repeated state or step limit also stops
+the simulation. This is a grid model, not a physical driving controller.
+
+**LIVE KUKA…** opens the receive-only online viewer without replacing
+the editor draft. Automatic layer selection displays the latest fresh
+native raster, or the current NNG cloud when no grid is available.
+Frontier highlighting defaults to off. Native rasters up to 4M pixels
+can be viewed; the 250k-cell planning limit is unchanged.
+Every grid replaces the preceding snapshot, never guessed alignment or
+free-space fusion. Movement must be performed separately via a validated
+manufacturer-supported control procedure. Neither mode emits commands
+to the KUKA chassis or starts a mapping session.
+
+### Synchronized mapping diagnostic (read-only)
+
+From the desktop checkout with its existing connection settings and SSH host key:
 
 ```powershell
-.\.venv\Scripts\python.exe kuka_joystick.py --self-test
+python record_mapping.py --seconds 60 --output kuka_mapping_diagnostic.zip
 ```
 
-The self-test checks joystick normalization, simulated kinematics, topic filtering, JSON parsing, unavailable fields, timestamp freshness and retained messages using synthetic telemetry. ROS tests cover message parsing, freshness, namespace validation and subscription-only bridge construction. Motor controller tests cover limits, acceleration, deadman, invalid inputs, stale input, watchdog recovery, worker timing and bounded logs. The GUI, SSH connection and live ROS/MQTT data require separate testing.
+The existing native mapping session must be running to receive NNG data. This
+tool never starts/stops mapping, changes configuration, or issues robot commands.
+It subscribes to ROS through the existing Docker SSH permissions and receives
+native NNG frames on port 5573. Wait for "ROS ready". Keep the robot stationary
+if a fault remains; a dynamic recording must use the separately approved
+operator procedure. A stopped mapper can legitimately produce zero NNG frames.
 
-## Integration roadmap
+The ZIP contains full ROS odometry, IMU, localizer poses, operational status,
+ROS mapping metadata (large grid/cloud payloads omitted), raw NNG frames and
+a manifest with counts, dropped-record flags, and provisional decoded hints.
+Source stamps are retained alongside robot and PC receive timestamps; PC times
+do not establish exact source synchronization. No coordinate transform or
+navigation readiness is inferred. Existing output files are never overwritten.
 
-- Verify the supported manufacturer interface for remote manual control.
-- Verify the VDA adapter configuration and operating modes.
-- Add a map viewer and offline route editor.
-- Keep diagnostic monitoring separated from any subsequently validated motion-control integration.
+### Штатное состояние RobotControlManager (RCM)
+
+В меню Application → «Штатное состояние RCM…» открывается отдельное окно
+телеметрии. Оно подключается только NNG SUB к адресу робота на TCP 5571;
+сокетов REQ, отправки команд и действий с картой нет.
+Формат `0b RobotStatus + RobotState protobuf` установлен статически по
+переданному бинарнику RobotControlManager 2.4.2.HF1. Фактический поток
+на роботе ещё нужно проверить. Окно показывает MapStatus, LocalizerStatus,
+TaskStatus, ошибки приложения и маршрутизации, счётчики сканов и свежесть.
+Прогресс и match_rate выводятся как исходные числа, без предположений
+о шкале; координаты не привязаны к навигационной карте. Отсутствующий
+подобъект не заменяется нулевым; нулевые скаляры внутри имеющегося
+сообщения являются стандартными значениями proto3.
+Если кадры приходят, но не декодируются, сохраните ZIP через окно:
+он содержит исходные сообщения и отметки времени приёма (до 10 кадров,
+32 МиБ). Отчёты старше 3 секунд скрываются, это порог интерфейса,
+не критерий безопасности. Для фактического движения этот канал не используется.
+
+### Готовность и согласование SLAM (диагностика)
+
+Application → «Готовность и согласование SLAM…». Окно показывает все
+наблюдаемые условия предварительной проверки шасси одновременно, включая
+тип ошибки, состояние зарядки, заряд, напряжение, скорости и свежесть
+телеметрии. Это диагностическое отражение требований стенда, не допуск
+к движению: реальный preflight, проверка физического стенда, подтверждение
+оператора и проверки DDS остаются неизменными. Неизвестные/устаревшие поля
+маркируются отдельно. Порог 30% и диапазон 48–50 В — ограничения нашего стенда,
+не заводская спецификация.
+
+Отдельный read-only запрос MappingModuleStatus через существующий SSH
+сопоставляется с актуальным NNG RobotState на порту 5571. Пустой protobuf
+MapStatus отличается от заполненного; шкалы прогресса не сравниваются,
+привязка карты и идентификатора сессии не предполагается. Можно обновлять
+статус вручную либо включить опрос с интервалом 8 секунд после ответа.
+Запрос также показывает пассивный снимок DDS /cmd_vel без создания издателя.
+При несвежих данных или разнице времени приёма свыше 5 секунд выводится
+«неизвестно». Никаких команд движения, изменения конфигурации, запуска
+картографии или переключения карты в этом окне нет.

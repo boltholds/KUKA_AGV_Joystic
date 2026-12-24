@@ -36,6 +36,16 @@ class MotorControllerTests(unittest.TestCase):
         self.assertAlmostEqual(frame.v, .3)
         self.assertAlmostEqual(frame.w, -.8)
 
+    def test_adjustable_simulation_ramp(self):
+        self.motor.configure_ramp(.2,.6)
+        self.motor.submit(.3,.8,True)
+        frame=self.advance(.05)
+        self.assertAlmostEqual(frame.v,.01)
+        self.assertAlmostEqual(frame.w,.03)
+        with self.assertRaises(ValueError):
+            self.motor.configure_ramp(float('nan'),.5)
+        self.assertEqual((self.motor.acceleration,self.motor.angular_acceleration),(.2,.6))
+
     def test_watchdog_requires_release(self):
         self.motor.submit(.3, .8, True)
         self.advance(.05)
