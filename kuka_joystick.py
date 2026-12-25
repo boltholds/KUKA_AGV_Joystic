@@ -6,7 +6,8 @@ import time
 import tkinter as tk
 from tkinter import ttk, simpledialog, messagebox, filedialog
 from bench_desktop import BenchDialog, pad_key
-from main_bench import MainBenchSession, COMBINED_KEYS, axis_mode, combined_completed
+from main_bench import MainBenchSession, combined_completed
+from main_keys import PHYSICAL_KEYS, combined_action
 from robot_shadow import MotionShadow
 from map_view import Viewport, MapState, OccupancyMap, AgvIcon, map_identifier
 from dashboard import Dashboard
@@ -194,6 +195,9 @@ class App:
         self.real_status = tk.StringVar(value="Not prepared — no hardware commands")
         self.real_mouse = False
         self.real_pressed = set()
+        self.real_physical_key=None
+        self.survey=None
+        self.survey_draw_at=0.
         self._pad_key=None
         self._map_key=None
         self.last_visual=-1.
@@ -230,6 +234,10 @@ class App:
         file_menu.add_command(label="Exit",command=self.close)
         menu.add_cascade(label="Application",menu=file_menu)
         map_menu=tk.Menu(menu,tearoff=False)
+        map_menu.add_command(label="Картография — начать/остановить",command=self.toggle_survey)
+        map_menu.add_command(label="Сохранить диагностическую карту…",command=self.save_survey)
+        map_menu.add_command(label="Закрыть диагностическую карту",command=self.close_survey)
+        map_menu.add_separator()
         map_menu.add_command(label="Mapping control…",command=self.open_mapping)
         map_menu.add_command(label="Real Mapping — диагностика…",command=self.open_readiness)
         map_menu.add_command(label="Auto Mapping (simulation)…",command=self.open_auto_mapping)
@@ -283,7 +291,7 @@ class App:
         self.control_select=ttk.Combobox(left,textvariable=self.control_mode,values=("Real all","Real bench","Real tray","Real lift"),state="readonly",width=20)
         self.control_select.pack(pady=3)
         self.control_select.bind("<<ComboboxSelected>>",self.control_changed)
-        self.input_hint=self.label(left,"Hold WASD or drag pad",self.panel,10)
+        self.input_hint=self.label(left,"Hold WASD/QE or drag pad",self.panel,10)
         self.input_hint.pack()
         self.real_panel=tk.Frame(left,bg=self.panel)
         self.real_check=ttk.Checkbutton(self.real_panel,variable=self.real_verified,text="Restrained stand / guards / E-stop",command=self.real_check_changed)
@@ -312,6 +320,8 @@ class App:
         ttk.Button(mapbar,text="−",width=3,command=lambda:self.zoom(.8)).pack(side="right")
         ttk.Button(mapbar,text="+",width=3,command=lambda:self.zoom(1.25)).pack(side="right")
         ttk.Button(mapbar,text="Mapping…",command=self.open_mapping).pack(side="right",padx=4)
+        self.survey_button=ttk.Button(mapbar,text="Картография",command=self.toggle_survey)
+        self.survey_button.pack(side="right",padx=4)
         ttk.Checkbutton(mapbar,text="SLAM preview",variable=self.preview_enabled,command=self.change_preview).pack(side="right",padx=8)
         self.map=tk.Canvas(center,bg="#111e29",highlightthickness=0,takefocus=True)
         self.map.pack(fill="both",expand=True,padx=10,pady=(0,8))
@@ -479,6 +489,9 @@ class App:
         ttk.Button(body,text="Cancel",command=window.destroy).pack(side="right",padx=6)
     
     def open_lidar_viewer(self):
+        if self.survey is not None and self.survey.reader_thread.is_alive():
+            messagebox.showinfo("LiDAR","Сначала остановите запись карты.",parent=self.root)
+            return
         from lidar_viewer import open_station_lidar
         open_station_lidar(self)
 
@@ -634,6 +647,68 @@ class App:
             return
         self.map_manager_dialog=MapManagerDialog(self.root)
 
+    def toggle_survey(self):
+        if self.survey is not None and not self.survey.stop_event.is_set():
+            self.survey.stop()
+            self.survey_button.configure(text="Картография")
+            return
+        if self.real_session.busy or self.combined_armed or any(d and d.window.winfo_exists() for d in
+                (self.bench_dialog,self.mapping_dialog,self.mission_dialog,self.work_mode_dialog,
+                 getattr(self,"_lidar_viewer",None),self.online_mapping_dialog,self.guided_mapping_dialog)):
+            messagebox.showinfo("Картография","Завершите активную сессию управления и закройте другие окна.",parent=self.root)
+            return
+        if self.survey is not None:
+            messagebox.showinfo("Картография","Сохраните или закройте предыдущую запись перед началом новой.",parent=self.root)
+            return
+        reader=self.connected_reader()
+        if reader is None:
+            messagebox.showinfo("Картография","Подключите ROS 2 / SSH.",parent=self.root)
+            return
+        self.clear_input()
+        self.real_verified.set(False)
+        from live_survey import LiveSurvey
+        self.survey=LiveSurvey(reader)
+        self.survey_button.configure(text="Стоп записи")
+        self.preview_visible=True
+        self.view_snapshot=None
+        self.survey_draw_at=0.
+        self._map_key=None
+
+    def save_survey(self):
+        if self.survey is None or self.real_session.busy or self.combined_armed:
+            return
+        if not self.survey.stop_event.is_set() or self.survey.worker.is_alive():
+            messagebox.showinfo("Картография","Сначала остановите запись и дождитесь её завершения.",parent=self.root)
+            return
+        snapshot=self.survey.snapshot()
+        if not snapshot["cells"]:
+            messagebox.showinfo("Картография","Нет записанных отражений.",parent=self.root)
+            return
+        path=filedialog.asksaveasfilename(parent=self.root,initialfile="survey.diagnostic.json",
+                                         defaultextension=".json",filetypes=[("Diagnostic JSON","*.json")])
+        if path:
+            from live_survey import save_snapshot
+            try:
+                save_snapshot(path,snapshot)
+            except (OSError,ValueError) as exc:
+                messagebox.showerror("Картография",str(exc),parent=self.root)
+
+    def close_survey(self):
+        if self.survey is None or self.real_session.busy or self.combined_armed:
+            return
+        if self.survey.reader_thread.is_alive() or self.survey.worker.is_alive():
+            self.survey.stop()
+            messagebox.showinfo("Картография","Дождитесь остановки записи.",parent=self.root)
+            return
+        if not messagebox.askokcancel("Картография","Закрыть запись? Несохранённые данные будут потеряны.",parent=self.root):
+            return
+        self.survey.stop()
+        self.survey=None
+        self.preview_visible=False
+        self.view_snapshot=None
+        self.survey_button.configure(text="Картография")
+        self._map_key=None
+
     def open_mappinglog_review(self):
         if self.real_session.busy or self.combined_armed or any(d and d.window.winfo_exists() for d in
                 (self.bench_dialog,self.mapping_dialog,self.mission_dialog,self.work_mode_dialog,
@@ -730,7 +805,7 @@ class App:
         self.map.focus_set()
         self.clear_input()
         self.real_verified.set(False)
-        if self.preview_visible:
+        if self.preview_visible or self.survey is not None:
             self.map_status.set("SLAM preview only — draft points disabled in this frame")
             return
         now=time.monotonic()
@@ -854,6 +929,9 @@ class App:
         self.ros_reader.start()
 
     def disconnect_ros(self):
+        if self.survey is not None:
+            self.survey.stop()
+            self.survey_button.configure(text="Картография")
         lidar=getattr(self,"_lidar_viewer",None)
         if lidar and lidar.window.winfo_exists():
             lidar.close()
@@ -894,7 +972,7 @@ class App:
     def control_changed(self,event=None):
         self.clear_input()
         self.real_verified.set(False)
-        self.input_hint.config(text="WASD / Q E / ↑ ↓ (keyboard)" if self.combined_mode() else "↑/↓ — full cycle, release cannot stop" if self.lift_mode() else "Q/E — one short jog" if self.tray_mode() else "Hold WASD or drag pad")
+        self.input_hint.config(text="WASD / Q E — шасси; ← → платформа; ↑ ↓ подъём" if self.combined_mode() else "↑/↓ — full cycle, release cannot stop" if self.lift_mode() else "←/→ — one short jog" if self.tray_mode() else "Hold WASD/QE or drag pad")
         self.real_check.configure(text="Unloaded stand / clear area / E-stop" if self.combined_mode() else "Unloaded lift / clear area / E-stop" if self.lift_mode() else "Free tray / stand / E-stop" if self.tray_mode() else "Restrained stand / guards / E-stop")
         self.real_status.set("Not prepared — no hardware commands")
 
@@ -917,13 +995,13 @@ class App:
             return
         if hasattr(self,"combined_armed") and self.combined_mode():
             if not messagebox.askokcancel("Real all — supervised bench",
-                    "WASD: held chassis. Q/E: bounded tray hold test. Arrows: one full lift cycle. "
+                    "WASD/Q/E: held chassis. Left/Right: bounded tray hold test. Up/Down: one full lift cycle. "
                     "Lift cannot be cancelled by release, app close or SSH loss.\n\n"
                     "Confirm approved unloaded stand, free wheels and tray, clear pinch points, "
                     "local operator and hardware E-stop. Do not use another controller.",
                     parent=self.root):
                 return
-            if any(physical_hold_state(k,False) is not False for k in COMBINED_KEYS):
+            if any(physical_hold_state(k,False) is not False for k in PHYSICAL_KEYS):
                 self.real_status.set("Release all motion keys before preparing")
                 return
             self.clear_input()
@@ -967,6 +1045,7 @@ class App:
 
     def clear_input(self):
         self.combined_armed=False
+        self.real_physical_key=None
         self.drag=False; self.xy=(0.,0.)
         self.real_mouse=False
         self.real_session.clear_pending()
@@ -974,6 +1053,7 @@ class App:
             self.real_session.stop()
     def release_real_input(self):
         self.drag=False; self.real_mouse=False; self.xy=(0.,0.)
+        self.real_physical_key=None
         self.real_session.release()
 
     def press(self,e):
@@ -1005,21 +1085,21 @@ class App:
                 self.clear_input()
     def combined_keydown(self,key,fresh,widget):
         """One channel at a time; first key selects axis, fresh press starts it."""
-        mode=axis_mode(key)
+        mode,wire=combined_action(key)
         if mode is None or not fresh or widget is not self.pad:
             return
         if not self.combined_armed or not self.real_verified.get() or safe_focus_get(self.root) is not self.pad:
             return
         session=self.real_session
         if session.busy and session.go.is_set():
-            if session.mode!='lift_cycle' and session.active_key and key!=session.active_key:
+            if session.mode!='lift_cycle' and session.active_key and key!=self.real_physical_key:
                 self.release_real_input()
             return  # no queued cross-axis intent
-        if not physical_hold(key,False) or any(physical_hold_state(k,False) is not False for k in COMBINED_KEYS if k!=key):
+        if not physical_hold(key,False) or any(physical_hold_state(k,False) is not False for k in PHYSICAL_KEYS if k!=key):
             return
         if session.busy:
             if session.mode==mode and session.ready():
-                session.begin(key,True)
+                if session.begin(wire,True): self.real_physical_key=key
             return
         if self.bench_dialog and self.bench_dialog.window.winfo_exists():
             self.clear_input()
@@ -1052,22 +1132,33 @@ class App:
                         allowed=(self.real_verified.get() and safe_focus_get(self.root) is self.pad
                                  and physical_hold(key.upper(),False)
                                  and physical_hold_state(other,False) is False
-                                 and all(physical_hold_state(k,False) is False for k in "WASDQE"))
+                                 and all(physical_hold_state(k,False) is False for k in PHYSICAL_KEYS if k!=key.upper()))
                         self.real_session.begin(key.upper(),allowed)
                     return "break"
-                if key in ("q","e") and fresh and e.widget is self.pad and self.real_session.ready():
+                if key in ("left","right") and fresh and e.widget is self.pad and self.real_session.ready():
                     allowed=(self.real_verified.get() and safe_focus_get(self.root) is self.pad
                              and physical_hold(key.upper(),False)
-                             and all(physical_hold_state(k,False) is False for k in "WASDQE" if k!=key.upper()))
-                    self.real_session.begin(key.upper(),allowed)
+                             and all(physical_hold_state(k,False) is False for k in PHYSICAL_KEYS if k!=key.upper()))
+                    if self.real_session.begin(combined_action(key.upper())[1],allowed):
+                        self.real_physical_key=key.upper()
                 elif key in ("up","down"):
                     set_changed(self.real_status,"Select Real lift for lift commands")
+                return "break"
+            if key in ("q","e") and e.widget is self.pad:
+                if fresh and self.real_session.ready() and not self.real_session.pending_key():
+                    allowed=(self.real_verified.get() and not self.drag
+                             and safe_focus_get(self.root) is self.pad
+                             and physical_hold(key.upper(),False)
+                             and all(physical_hold_state(k,False) is False for k in PHYSICAL_KEYS if k!=key.upper()))
+                    if self.real_session.begin(combined_action(key.upper())[1],allowed):
+                        self.real_physical_key=key.upper()
                 return "break"
             if key in ("w","a","s","d") and e.widget is self.pad:
                 if fresh:
                     allowed=(self.real_verified.get() and not self.drag
                              and safe_focus_get(self.root) is self.pad
-                             and physical_hold(key.upper(),False))
+                             and physical_hold(key.upper(),False)
+                             and all(physical_hold_state(k,False) is False for k in ("Q","E","LEFT","RIGHT","UP","DOWN")))
                     if self.real_session.ready() and allowed and not self.real_session.pending_key():
                         # Require a single direction for a new direct command.
                         if all(physical_hold_state(k,False) is False for k in "WASD" if k!=key.upper()):
@@ -1083,7 +1174,7 @@ class App:
         if self.real_mode():
             if e.keysym.upper()==self.real_session.pending_key():
                 self.real_session.clear_pending()
-            if not self.real_mouse and e.keysym.upper()==self.real_session.active_key:
+            if not self.real_mouse and e.keysym.upper()==(self.real_physical_key or self.real_session.active_key):
                 self.release_real_input()
             return
     def offer(self,g,kind,payload):
@@ -1207,6 +1298,22 @@ class App:
     def draw_motion_view(self,now):
         c=self.map
         W,H=max(c.winfo_width(),10),max(c.winfo_height(),10)
+        if self.survey is not None:
+            self.preview_visible=True
+            self.view_snapshot=None
+            if now-self.survey_draw_at<.5:
+                return
+            self.survey_draw_at=now
+            snapshot=self.survey.snapshot()
+            if self.survey.stop_event.is_set(): self.survey_button.configure(text="Картография")
+            set_changed(self.map_status,f"{snapshot['reason']} · {snapshot['frames']} кадров · {len(snapshot['cells'])} ячеек")
+            set_changed(self.map_hint,"Диагностическая карта 10 см · серый — редкие отражения · неизвестное пространство не свободно")
+            from live_survey import render
+            self.preview_image=tk.PhotoImage(master=self.root,data=render(snapshot,W,H),format="PPM")
+            c.delete("all")
+            c.create_image(W/2,H/2,image=self.preview_image)
+            c.create_text(12,12,anchor="nw",fill="#f3b568",text="КАРТОГРАФИЯ · ОДОМЕТРИЯ · НЕ ДЛЯ НАВИГАЦИИ")
+            return
         state=self.map_state
         pose=self.shadow.mapped_pose(now)
         map_id=map_identifier(self.ros_messages,now)
@@ -1276,6 +1383,7 @@ class App:
             except queue.Empty: break
             if g!=self.ros_generation: continue
             if k=="ended":
+                if self.survey is not None: self.survey.stop()
                 self.ros_messages.clear()
                 self.error_history.reset()
                 self.equipment_monitor.reset()
@@ -1303,6 +1411,7 @@ class App:
             self.pad.focus_set()
         if done:
             self.drag=False; self.real_mouse=False
+            self.real_physical_key=None
             # Reopen an idle, freshly checked channel. A pending switch can
             # proceed only if the new key is still physically and freshly held.
             reader=self.connected_reader()
@@ -1325,10 +1434,10 @@ class App:
             allowed=(self.real_mode() and self.real_verified.get()
                      and safe_focus_get(self.root) is self.pad)
             if self.real_session.active_key:
-                if self.combined_mode():
-                    allowed=allowed and all(physical_hold_state(k,False) is False for k in COMBINED_KEYS
-                                            if k!=self.real_session.active_key)
-                physical=physical_hold_state(self.real_session.active_key,self.real_mouse)
+                physical_key=self.real_physical_key or self.real_session.active_key
+                allowed=allowed and all(physical_hold_state(k,False) is False for k in PHYSICAL_KEYS
+                                        if k!=physical_key)
+                physical=physical_hold_state(physical_key,self.real_mouse)
                 if allowed and physical is False:
                     # Windows may report the release before Tk dispatches KeyRelease.
                     self.release_real_input()
@@ -1337,7 +1446,7 @@ class App:
             pending=self.real_session.pending_key()
             if pending:
                 physical=physical_hold_state(pending,False)
-                single=all(physical_hold_state(k,False) is False for k in "WASD" if k!=pending)
+                single=all(physical_hold_state(k,False) is False for k in PHYSICAL_KEYS if k!=pending)
                 self.real_session.service_switch(allowed and self.connected_reader() is not None,
                                                  physical is True,single)
             set_changed(self.real_status,self.real_session.status)
