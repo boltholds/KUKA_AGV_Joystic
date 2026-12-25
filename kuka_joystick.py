@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import ttk, simpledialog, messagebox, filedialog
 from bench_desktop import BenchDialog, pad_key
 from main_bench import MainBenchSession, combined_completed
-from main_keys import PHYSICAL_KEYS, combined_action
+from main_keys import PHYSICAL_KEYS, combined_action, spin_intent
 from robot_shadow import MotionShadow
 from map_view import Viewport, MapState, OccupancyMap, AgvIcon, map_identifier
 from dashboard import Dashboard
@@ -292,7 +292,7 @@ class App:
         self.control_select=ttk.Combobox(left,textvariable=self.control_mode,values=("Real all","Real bench","Real tray","Real lift"),state="readonly",width=20)
         self.control_select.pack(pady=3)
         self.control_select.bind("<<ComboboxSelected>>",self.control_changed)
-        self.input_hint=self.label(left,"Hold WASD/QE or drag pad",self.panel,10)
+        self.input_hint=self.label(left,"WASD — шасси; Q/E — разворот",self.panel,10)
         self.input_hint.pack()
         self.real_panel=tk.Frame(left,bg=self.panel)
         self.real_check=ttk.Checkbutton(self.real_panel,variable=self.real_verified,text="Restrained stand / guards / E-stop",command=self.real_check_changed)
@@ -984,7 +984,7 @@ class App:
     def control_changed(self,event=None):
         self.clear_input()
         self.real_verified.set(False)
-        self.input_hint.config(text="WASD / Q E — шасси; ← → платформа; ↑ ↓ подъём" if self.combined_mode() else "↑/↓ — full cycle, release cannot stop" if self.lift_mode() else "←/→ — one short jog" if self.tray_mode() else "Hold WASD/QE or drag pad")
+        self.input_hint.config(text="WASD — шасси; Q/E — разворот на месте; ← → платформа; ↑ ↓ подъём" if self.combined_mode() else "↑/↓ — full cycle, release cannot stop" if self.lift_mode() else "←/→ — one short jog" if self.tray_mode() else "Hold WASD/QE or drag pad")
         self.real_check.configure(text="Unloaded stand / clear area / E-stop" if self.combined_mode() else "Unloaded lift / clear area / E-stop" if self.lift_mode() else "Free tray / stand / E-stop" if self.tray_mode() else "Restrained stand / guards / E-stop")
         self.real_status.set("Not prepared — no hardware commands")
 
@@ -1468,7 +1468,7 @@ class App:
                 status+="; verify rest, then SELECT next axis"
             set_changed(self.real_status,status)
         x,y={"W":(0.,1.),"S":(0.,-1.),"A":(-1.,0.),"D":(1.,0.)}.get(self.real_session.active_key,(0.,0.))
-        self.motor_state.config(text="Manual bench · one active axis")
+        self.motor_state.config(text=spin_intent(self.real_physical_key) or "Manual bench · one active axis")
         pad_key_now=(round(x,3),round(y,3),self.real_mode())
         if pad_key_now!=self._pad_key:
             self._pad_key=pad_key_now
