@@ -241,6 +241,8 @@ class App:
         map_menu=tk.Menu(menu,tearoff=False)
         map_menu.add_command(label="Картография — начать/остановить",command=self.toggle_survey)
         map_menu.add_command(label="Сохранить диагностическую карту…",command=self.save_survey)
+        map_menu.add_command(label="Сохранить ключевые кадры JSONL…",command=self.save_survey_keyframes)
+        map_menu.add_command(label="ICP — офлайн-коррекция…",command=self.open_icp_review)
         map_menu.add_command(label="Закрыть диагностическую карту",command=self.close_survey)
         map_menu.add_separator()
         map_menu.add_command(label="Mapping control…",command=self.open_mapping)
@@ -708,6 +710,28 @@ class App:
         self.view_snapshot=None
         self.survey_draw_at=0.
         self._map_key=None
+
+    def save_survey_keyframes(self):
+        if self.survey is None or self.real_session.busy or self.combined_armed:
+            return
+        if not self.survey.stop_event.is_set() or self.survey.worker.is_alive():
+            messagebox.showinfo("Картография","Сначала остановите запись.",parent=self.root); return
+        snapshot=self.survey.snapshot()
+        if not snapshot.get("keyframes"):
+            messagebox.showinfo("Картография","Нет ключевых кадров: начните новую запись.",parent=self.root); return
+        path=filedialog.asksaveasfilename(parent=self.root,initialfile="survey.scanlog.jsonl",defaultextension=".jsonl",filetypes=[("LiDAR JSONL","*.jsonl")])
+        if not path: return
+        try:
+            self.survey.save_keyframes(path)
+            messagebox.showinfo("Картография",f"Сохранено {snapshot['keyframes']} ключевых кадров"+(" (лимит записи; только начало)" if snapshot.get("keyframes_truncated") else ""),parent=self.root)
+        except (OSError,ValueError,RuntimeError) as exc:
+            messagebox.showerror("Картография",str(exc),parent=self.root)
+
+    def open_icp_review(self):
+        if self.real_session.busy or self.combined_armed:
+            messagebox.showinfo("ICP","Завершите управление перед офлайн-анализом.",parent=self.root); return
+        from icp_review_panel import ICPReviewDialog
+        ICPReviewDialog(self.root)
 
     def save_survey(self):
         if self.survey is None or self.real_session.busy or self.combined_armed:
@@ -1387,7 +1411,7 @@ class App:
             self.survey_draw_at=now
             snapshot=self.survey.snapshot()
             if self.survey.stop_event.is_set(): self.survey_button.configure(text="Картография")
-            set_changed(self.map_status,f"{snapshot['reason']} · {snapshot['frames']} кадров · {len(snapshot['cells'])} ячеек")
+            set_changed(self.map_status,f"{snapshot['reason']} · {snapshot['frames']} кадров · {len(snapshot['cells'])} ячеек · {snapshot.get('keyframes',0)} ключевых"+(" (лимит)" if snapshot.get("keyframes_truncated") else ""))
             set_changed(self.map_hint,"Диагностическая карта 10 см · серый — редкие отражения · неизвестное пространство не свободно")
             from live_survey import render
             self.preview_image=tk.PhotoImage(master=self.root,data=render(snapshot,W,H),format="PPM")
