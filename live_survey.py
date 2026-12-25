@@ -14,6 +14,8 @@ MAX_FRAMES=6000
 MAX_RADIUS=50.
 SYNC_MS=50.
 MAX_GAP_MS=2000.
+MAX_KEYFRAMES=600
+MAX_KEYFRAME_BYTES=48*1024*1024
 
 def transform(x,y,pose):
     c,s=math.cos(pose[2]),math.sin(pose[2])
@@ -32,6 +34,11 @@ class Survey:
         self.trail=[]
         self.reason="Ожидание синхронных кадров"
         self.frozen=False
+        self.keyframes=[]
+        self.keyframe_bytes=0
+        self.keyframe_pose=None
+        self.keyframe_stamp=None
+        self.keyframes_truncated=False
 
     def freeze(self,reason):
         self.frozen=True
@@ -90,14 +97,27 @@ class Survey:
                 self.last_bin[p]=b
         for name,scan in valid.items(): self.seen[name]=scan.stamp
         self.frames+=1
+        self.capture_keyframe(raw,valid,local,stamp)
         self.last_stamp=stamp; self.last_pose=pose
         if not self.trail or math.dist(local[:2],self.trail[-1][:2])>=.05 or abs(local[2]-self.trail[-1][2])>=.05:
             self.trail.append(local)
         self.reason="Накопление (одометрия, без SLAM-коррекции)"
         return True
 
+    def capture_keyframe(self,raw,valid,pose,stamp):
+        if self.keyframes_truncated or not isinstance(raw.get("scans"),dict): return
+        prev=self.keyframe_pose
+        if prev is not None and math.dist(prev[:2],pose[:2])<.06 and abs(math.atan2(math.sin(pose[2]-prev[2]),math.cos(pose[2]-prev[2])))<.05 and stamp-self.keyframe_stamp<1000: return
+        record=dict(schema=1,wall_ms=raw["wall_ms"],odom=raw["odom"],scans={name:raw["scans"].get(name) if name in valid else None for name in EXTRINSICS})
+        line=json.dumps(record,separators=(",",":"),allow_nan=False)+"\n"
+        n=len(line.encode("utf-8"))
+        if len(self.keyframes)>=MAX_KEYFRAMES or self.keyframe_bytes+n>MAX_KEYFRAME_BYTES:
+            self.keyframes_truncated=True; return
+        self.keyframes.append(line); self.keyframe_bytes+=n
+        self.keyframe_pose=pose; self.keyframe_stamp=stamp
+
     def snapshot(self):
-        return dict(frames=self.frames, cells=tuple((x,y,n) for (x,y),n in self.votes.items()),
+        return dict(frames=self.frames, keyframes=len(self.keyframes), keyframes_truncated=self.keyframes_truncated, cells=tuple((x,y,n) for (x,y),n in self.votes.items()),
                     trail=tuple(self.trail), reason=self.reason, frozen=self.frozen,
                     frame=self.frame, resolution=RES)
 
@@ -138,6 +158,13 @@ class LiveSurvey:
             self.stop_event.set()
             if not self.model.frozen: self.model.freeze("Запись остановлена")
             with self.lock: self.latest=self.model.snapshot()
+
+    def save_keyframes(self,path):
+        if not self.stop_event.is_set() or self.worker.is_alive():
+            raise RuntimeError("Остановите запись")
+        if not self.model.keyframes: raise ValueError("Нет ключевых кадров")
+        with open(path,"x",encoding="utf-8",newline="") as file:
+            file.writelines(self.model.keyframes)
 
     def stop(self):
         self.stop_event.set()
