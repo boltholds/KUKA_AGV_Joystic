@@ -210,7 +210,7 @@ class MainBenchSession:
                 self.status=(self.error+' — ' if self.error else (last+' — ' if last else ''))+'Session ended; verify rest'
                 done_event=True
         if self.ready():
-            self.status=('READY — hold ↑/↓ for one full cycle ({} s)' if self.mode=='lift_cycle' else 'READY — hold Q/E for a bounded test ({} s)' if self.mode=='tray_hold' else 'READY — hold Q/E for one tray jog ({} s)' if self.mode=='tray_pulse' else 'READY — hold WASD or drag pad ({} s)').format(int(self.ready_until-time.monotonic())+1)
+            self.status=('READY — hold ↑/↓ for one full cycle ({} s)' if self.mode=='lift_cycle' else 'READY — hold Left/Right for a bounded test ({} s)' if self.mode=='tray_hold' else 'READY — hold Left/Right for one tray jog ({} s)' if self.mode=='tray_pulse' else 'READY — hold WASD/QE or drag pad ({} s)').format(int(self.ready_until-time.monotonic())+1)
         elif self.busy and self.ready_until and not self.go.is_set() and not self.cancel.is_set():
             self.stop()
             self.status='Preparation expired — prepare again'
