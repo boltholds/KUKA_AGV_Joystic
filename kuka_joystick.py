@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import ttk, simpledialog, messagebox, filedialog
 from bench_desktop import BenchDialog, pad_key
 from main_bench import MainBenchSession, combined_completed
-from main_keys import PHYSICAL_KEYS, combined_action, spin_intent
+from main_keys import PHYSICAL_KEYS, combined_action, spin_intent, motion_key
 from robot_shadow import MotionShadow
 from map_view import Viewport, MapState, OccupancyMap, AgvIcon, map_identifier
 from dashboard import Dashboard
@@ -224,6 +224,7 @@ class App:
         file_menu=tk.Menu(menu,tearoff=False)
         file_menu.add_command(label="Settings…",command=self.settings)
         file_menu.add_command(label="Diagnostics…",command=self.open_diagnostics)
+        file_menu.add_command(label="Копировать журнал управления",command=self.copy_control_log)
         file_menu.add_command(label="Ошибки робота…",command=self.open_robot_errors)
         file_menu.add_command(label="Распарковка — состояние…",command=self.open_undock_status)
         file_menu.add_command(label="Состояние оборудования…",command=self.open_equipment_status)
@@ -1170,15 +1171,26 @@ class App:
             self.real_prepare.configure(state="disabled")
             self.real_status.set("Preflight: release key, then press again after READY")
 
+    def log_spin_key(self,e,key):
+        session=self.real_session
+        focus=safe_focus_get(self.root) is self.pad and e.widget is self.pad
+        single=all(physical_hold_state(k,False) is False for k in PHYSICAL_KEYS if k!=key)
+        session.log.append(f"INPUT {key}: keysym={e.keysym!r}, keycode={getattr(e, 'keycode', None)}, "
+                           f"focus={focus}, held={physical_hold_state(key,False)}, single={single}, "
+                           f"verified={self.real_verified.get()}, mode={session.mode}, "
+                           f"ready={session.ready()}, active={session.active_key}, status={session.status}")
+
     def keydown(self,e):
         if self.real_mode():
-            key=e.keysym.lower()
+            key=motion_key(e,windows=continuous_supported()).lower()
             if key=="escape":
                 self.clear_input(); return "break"
             fresh=key not in self.real_pressed
             self.real_pressed.add(key)
             if hasattr(self,"combined_armed") and self.combined_mode():
                 self.combined_keydown(key.upper(),fresh,e.widget)
+                if fresh and key in ("q","e"):
+                    self.log_spin_key(e,key.upper())
                 return "break"
             if self.tray_mode():
                 if self.lift_mode():
@@ -1199,14 +1211,16 @@ class App:
                 elif key in ("up","down"):
                     set_changed(self.real_status,"Select Real lift for lift commands")
                 return "break"
-            if key in ("q","e") and e.widget is self.pad:
-                if fresh and self.real_session.ready() and not self.real_session.pending_key():
+            if key in ("q","e"):
+                if fresh and e.widget is self.pad and self.real_session.ready() and not self.real_session.pending_key():
                     allowed=(self.real_verified.get() and not self.drag
                              and safe_focus_get(self.root) is self.pad
                              and physical_hold(key.upper(),False)
                              and all(physical_hold_state(k,False) is False for k in PHYSICAL_KEYS if k!=key.upper()))
                     if self.real_session.begin(combined_action(key.upper())[1],allowed):
                         self.real_physical_key=key.upper()
+                if fresh:
+                    self.log_spin_key(e,key.upper())
                 return "break"
             if key in ("w","a","s","d") and e.widget is self.pad:
                 if fresh:
@@ -1225,11 +1239,12 @@ class App:
                 return "break"
             return
     def keyup(self,e):
-        self.real_pressed.discard(e.keysym.lower())
+        key=motion_key(e,windows=continuous_supported())
+        self.real_pressed.discard(key.lower())
         if self.real_mode():
-            if e.keysym.upper()==self.real_session.pending_key():
+            if key==self.real_session.pending_key():
                 self.real_session.clear_pending()
-            if not self.real_mouse and e.keysym.upper()==(self.real_physical_key or self.real_session.active_key):
+            if not self.real_mouse and key==(self.real_physical_key or self.real_session.active_key):
                 self.release_real_input()
             return
     def offer(self,g,kind,payload):
