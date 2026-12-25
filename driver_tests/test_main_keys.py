@@ -3,12 +3,38 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
-from main_keys import combined_action, PHYSICAL_KEYS, KEY_ACTIONS, spin_intent
+from main_keys import combined_action, PHYSICAL_KEYS, KEY_ACTIONS, spin_intent, motion_key
 from main_bench import axis_mode
 from bench_pulse import message, confirmed_direction
 from focus_guard import physical_hold_state
 
 class MainKeysTests(unittest.TestCase):
+    def test_windows_layout_independent_keys(self):
+        for symbol,code,key in (("Cyrillic_shorti",81,"Q"),("Cyrillic_u",69,"E"),("q",81,"Q"),("e",69,"E"),("Left",37,"LEFT")):
+            event=SimpleNamespace(keysym=symbol,keycode=code)
+            self.assertEqual(motion_key(event,windows=True),key)
+        self.assertEqual(motion_key(SimpleNamespace(keysym="Cyrillic_u",keycode=69),windows=False),"CYRILLIC_U")
+        self.assertEqual(motion_key(SimpleNamespace(keysym="Escape",keycode=27),windows=True),"ESCAPE")
+
+    def test_actual_key_handlers_normalize_press_and_release(self):
+        tree=ast.parse(Path(__file__).resolve().parents[1].joinpath("kuka_joystick.py").read_text(encoding="utf-8"))
+        methods=[n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name in ("keydown","keyup")]
+        scope=dict(motion_key=motion_key,continuous_supported=lambda:True)
+        exec(compile(ast.Module(body=methods,type_ignores=[]),"<handlers>","exec"),scope)
+        pad=object()
+        session=Mock()
+        session.pending_key.return_value=None
+        app=SimpleNamespace(real_mode=lambda:True,combined_mode=lambda:True,combined_armed=True,real_pressed=set(),
+                            real_physical_key="Q",real_session=session,real_mouse=False,
+                            combined_keydown=Mock(),release_real_input=Mock(),log_spin_key=Mock())
+        event=SimpleNamespace(keysym="Cyrillic_shorti",keycode=81,widget=pad)
+        scope["keydown"](app,event)
+        app.combined_keydown.assert_called_once_with("Q",True,pad)
+        self.assertEqual(app.real_pressed,{"q"})
+        scope["keyup"](app,event)
+        self.assertEqual(app.real_pressed,set())
+        app.release_real_input.assert_called_once()
+
     def test_wire_and_axis_mapping(self):
         for key,wire in (("W","W"),("A","A"),("S","S"),("D","D"),("Q","A"),("E","D")):
             self.assertEqual(combined_action(key),("combined_chassis",wire))
