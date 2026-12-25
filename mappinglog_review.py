@@ -139,13 +139,14 @@ def analyze(scans, res=RESOLUTION):
 
 COLORS = {'repeated': (92,210,177), 'conflict': (243,167,77),
           'uncertain': (119,138,159), 'raw': (92,210,177)}
-def render(review, classified=True, width=520, height=440):
+def render(review, classified=True, width=520, height=440, bounds=None):
     """Both panes use the same bounds; background means no endpoint shown."""
     if not review.hits:
         raise ValueError("Нет пригодных отражений")
     points = tuple(review.hits)+tuple(cell(p,review.resolution) for p in review.origins)
     xmin=min(x for x,y in points); xmax=max(x for x,y in points)
     ymin=min(y for x,y in points); ymax=max(y for x,y in points)
+    if bounds is not None: xmin,xmax,ymin,ymax=bounds
     scale=min((width-24)/max(1,xmax-xmin+1),(height-24)/max(1,ymax-ymin+1))
     ox=(width-scale*(xmax-xmin+1))/2
     oy=(height-scale*(ymax-ymin+1))/2
