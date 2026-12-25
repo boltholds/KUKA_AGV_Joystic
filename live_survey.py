@@ -1,0 +1,175 @@
+"""Bounded read-only LiDAR + odometry accumulation. No map installation or control."""
+from collections import Counter
+import json
+import math
+import queue
+import threading
+import time
+
+from lidar_protocol import EXTRINSICS, fresh
+
+RES=.10
+MAX_CELLS=60000
+MAX_FRAMES=6000
+MAX_RADIUS=50.
+SYNC_MS=50.
+MAX_GAP_MS=2000.
+
+def transform(x,y,pose):
+    c,s=math.cos(pose[2]),math.sin(pose[2])
+    return pose[0]+c*x-s*y,pose[1]+s*x+c*y
+
+class Survey:
+    def __init__(self):
+        self.origin=None
+        self.frame=None
+        self.last_stamp=None
+        self.last_pose=None
+        self.seen={}
+        self.votes=Counter()
+        self.last_bin={}
+        self.frames=0
+        self.trail=[]
+        self.reason="Ожидание синхронных кадров"
+        self.frozen=False
+
+    def freeze(self,reason):
+        self.frozen=True
+        self.reason=reason
+        return False
+
+    def add(self,raw,scans,received,now):
+        if self.frozen: return False
+        odom=raw.get("odom")
+        if not odom or not 0<=now-received<=.8 or not fresh(odom["stamp_ms"],raw["wall_ms"]):
+            self.reason="Нет свежей одометрии"; return False
+        stamp=odom["stamp_ms"]
+        pose=(odom["x"],odom["y"],odom["yaw"])
+        frame=(odom["frame"],odom["child"])
+        if not all(math.isfinite(v) for v in (*pose,stamp)):
+            return self.freeze("Некорректная одометрия")
+        if self.last_stamp is not None:
+            ds=stamp-self.last_stamp
+            if ds<0 or frame!=self.frame:
+                return self.freeze("Смена одометрии: начните новую запись")
+            if ds>MAX_GAP_MS:
+                return self.freeze("Разрыв данных: карта остановлена")
+            if ds==0: return False
+            da=abs(math.atan2(math.sin(pose[2]-self.last_pose[2]),math.cos(pose[2]-self.last_pose[2])))
+            if math.dist(pose[:2],self.last_pose[:2])>1.0 or da>.7:
+                return self.freeze("Скачок одометрии: карта остановлена")
+        valid={name:s for name,s in scans.items() if name in EXTRINSICS and s is not None
+               and fresh(s.stamp,raw["wall_ms"]) and abs(s.stamp-stamp)<=SYNC_MS
+               and s.stamp>self.seen.get(name,0)}
+        if not valid:
+            self.reason="Ожидание сканов с близкими метками времени"; return False
+        if self.origin is None:
+            self.origin=pose
+            self.frame=frame
+        ox,oy,oa=self.origin
+        dx,dy=pose[0]-ox,pose[1]-oy
+        c,s=math.cos(oa),math.sin(oa)
+        local=(c*dx+s*dy,-s*dx+c*dy,pose[2]-oa)
+        if math.hypot(*local[:2])>MAX_RADIUS or self.frames>=MAX_FRAMES:
+            return self.freeze("Достигнут лимит записи")
+        cells=set()
+        for name,scan in valid.items():
+            sx,sy,sa=EXTRINSICS[name]
+            for i,r in scan.valid():
+                if not max(.05,scan.rmin)<=r<min(15.,scan.rmax): continue
+                a=scan.amin+i*scan.increment+sa
+                x,y=transform(sx+r*math.cos(a),sy+r*math.sin(a),local)
+                if math.hypot(x,y)<=MAX_RADIUS:
+                    cells.add((math.floor(x/RES),math.floor(y/RES)))
+        if len(set(self.votes)|cells)>MAX_CELLS:
+            return self.freeze("Достигнут лимит ячеек")
+        b=int(stamp//1000)
+        for p in cells:
+            if self.last_bin.get(p)!=b:
+                self.votes[p]+=1
+                self.last_bin[p]=b
+        for name,scan in valid.items(): self.seen[name]=scan.stamp
+        self.frames+=1
+        self.last_stamp=stamp; self.last_pose=pose
+        if not self.trail or math.dist(local[:2],self.trail[-1][:2])>=.05 or abs(local[2]-self.trail[-1][2])>=.05:
+            self.trail.append(local)
+        self.reason="Накопление (одометрия, без SLAM-коррекции)"
+        return True
+
+    def snapshot(self):
+        return dict(frames=self.frames, cells=tuple((x,y,n) for (x,y),n in self.votes.items()),
+                    trail=tuple(self.trail), reason=self.reason, frozen=self.frozen,
+                    frame=self.frame, resolution=RES)
+
+class LiveSurvey:
+    def __init__(self,reader):
+        from lidar_viewer import run_reader
+        self.stop_event=threading.Event()
+        self.events=queue.Queue(maxsize=3)
+        self.model=Survey()
+        self.reader=reader
+        self.lock=threading.Lock()
+        self.latest=self.model.snapshot()
+        self.reader_thread=threading.Thread(target=run_reader,args=(reader,self.stop_event,self.events),daemon=True)
+        self.worker=threading.Thread(target=self.run,daemon=True)
+        self.reader_thread.start(); self.worker.start()
+
+    def run(self):
+        last_sample=time.monotonic()
+        try:
+            while not self.stop_event.is_set():
+                try: kind,data=self.events.get(timeout=.25)
+                except queue.Empty:
+                    if not self.reader.is_ready():
+                        self.model.freeze("SSH отключён"); break
+                    if self.model.last_stamp is not None and time.monotonic()-last_sample>2:
+                        self.model.freeze("Поток остановлен"); break
+                    continue
+                if kind=="error":
+                    self.model.freeze(str(data)); break
+                if self.model.add(*data,time.monotonic()): last_sample=time.monotonic()
+                elif self.model.last_stamp is not None and time.monotonic()-last_sample>2:
+                    self.model.freeze("Нет синхронных кадров")
+                with self.lock: self.latest=self.model.snapshot()
+                if self.model.frozen: break
+        except Exception as exc:
+            self.model.freeze("Ошибка данных: "+str(exc))
+        finally:
+            self.stop_event.set()
+            if not self.model.frozen: self.model.freeze("Запись остановлена")
+            with self.lock: self.latest=self.model.snapshot()
+
+    def stop(self):
+        self.stop_event.set()
+
+    def snapshot(self):
+        with self.lock: return self.latest
+
+def save_snapshot(path,snapshot):
+    # Deliberately disjoint from importable occupancy map schema.
+    with open(path,"x",encoding="utf-8") as f:
+        json.dump({"schema":"kuka-diagnostic-survey-v1","navigation_usable":False,
+                   **snapshot},f,ensure_ascii=False,allow_nan=False)
+
+def render(snapshot,width,height):
+    w=min(1000,max(10,int(width))); h=min(750,max(10,int(height)))
+    cells=snapshot["cells"]; trail=snapshot["trail"]
+    coords=[(x*RES,y*RES) for x,y,n in cells]+[(p[0],p[1]) for p in trail]+[(0.,0.)]
+    xmin=min(p[0] for p in coords)-.4; xmax=max(p[0] for p in coords)+.4
+    ymin=min(p[1] for p in coords)-.4; ymax=max(p[1] for p in coords)+.4
+    # Positive x right, positive y up, initial odometry frame; same scale both axes.
+    scale=min((w-8)/max(1.,xmax-xmin),(h-8)/max(1.,ymax-ymin))
+    def pix(x,y):
+        return int(w/2+(x-(xmin+xmax)/2)*scale),int(h/2-(y-(ymin+ymax)/2)*scale)
+    buf=bytearray(b"\x11\x1e\x29"*(w*h))
+    def dot(x,y,color,r=0):
+        a,b=pix(x,y)
+        for iy in range(max(0,b-r),min(h,b+r+1)):
+            for ix in range(max(0,a-r),min(w,a+r+1)):
+                k=(iy*w+ix)*3; buf[k:k+3]=color
+    radius=max(0,min(2,int(scale*RES/2)))
+    stride=max(1,(len(cells)+14999)//15000)
+    for x,y,n in cells[::stride]: dot((x+.5)*RES,(y+.5)*RES,b"\x65\xd6\xb1" if n>=3 else b"\x76\x87\x99",radius)
+    for x,y,_ in trail: dot(x,y,b"\x82\xa6\xf3",1)
+    if trail: dot(*trail[-1][:2],b"\xf3\xb5\x68",3)
+    return f"P6\n{w} {h}\n255\n".encode()+buf
