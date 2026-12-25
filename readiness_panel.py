@@ -7,7 +7,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-from readiness import checks, mapping_comparison, recent, MAP_MAX_AGE
+from readiness import checks, commissioning_context, mapping_comparison, recent, MAP_MAX_AGE
 from robot_errors import SLAM_POSE_ERROR, SLAM_POSE_POLICY
 from readiness_bridge import PREFIX
 from rcm_state import RCMReader, MAP_STATES
@@ -67,9 +67,9 @@ class ReadinessDialog:
         self.reader=app.connected_reader()
         self.rcm=RCMReader(app.ssh_host.get())
         self.window=tk.Toplevel(app.root)
-        self.window.title("KUKA | Готовность и согласование SLAM")
-        self.window.geometry("1040x740")
-        self.window.minsize(720,520)
+        self.window.title("KUKA | Real Mapping — диагностика")
+        self.window.geometry("1080x830")
+        self.window.minsize(820,680)
         self.window.transient(app.root)
         self.window.protocol("WM_DELETE_WINDOW",self.close)
         self.window.bind("<Destroy>",self.destroyed,add="+")
@@ -85,7 +85,9 @@ class ReadinessDialog:
         self.header=tk.StringVar(self.window)
         self.context=tk.StringVar(self.window)
         self.mapping=tk.StringVar(self.window)
-        ttk.Label(self.window,text="Диагностика готовности",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=12,pady=(12,3))
+        self.diagnostic=tk.StringVar(self.window)
+        self.report_text=""
+        ttk.Label(self.window,text="Real Mapping — диагностика готовности",font=("Segoe UI",16,"bold")).pack(anchor="w",padx=12,pady=(12,3))
         ttk.Label(self.window,text="Только наблюдение. Проверка не разрешает движение и не заменяет preflight.",
                   wraplength=950).pack(anchor="w",padx=12)
         ttk.Label(self.window,textvariable=self.header,wraplength=950).pack(anchor="w",padx=12,pady=5)
@@ -101,17 +103,25 @@ class ReadinessDialog:
         scroll.pack(side="right",fill="y");self.table.pack(side="left",fill="both",expand=True)
         ttk.Label(self.window,textvariable=self.context,wraplength=950,justify="left").pack(fill="x",padx=12,pady=5)
         ttk.Separator(self.window).pack(fill="x",padx=12)
+        ttk.Label(self.window,text="Пусконаладочная телеметрия (отдельные источники)",font=("Segoe UI",12,"bold")).pack(anchor="w",padx=12,pady=(5,2))
+        ttk.Label(self.window,textvariable=self.diagnostic,wraplength=1000,justify="left").pack(fill="x",padx=12,pady=4)
+        ttk.Separator(self.window).pack(fill="x",padx=12)
         ttk.Label(self.window,text="Согласование штатной картографии",font=("Segoe UI",12,"bold")).pack(anchor="w",padx=12,pady=(7,2))
         ttk.Label(self.window,textvariable=self.mapping,wraplength=950,justify="left").pack(fill="x",padx=12,pady=4)
         bar=ttk.Frame(self.window);bar.pack(fill="x",padx=12,pady=(0,12))
         self.refresh_button=ttk.Button(bar,text="Обновить статус ROS",command=self.query)
         self.refresh_button.pack(side="left")
         ttk.Checkbutton(bar,text="Автоопрос ROS (8 с)",variable=self.auto).pack(side="left",padx=10)
+        ttk.Button(bar,text="Копировать диагностику",command=self.copy_report).pack(side="left",padx=8)
         ttk.Button(bar,text="Закрыть",command=self.close).pack(side="right")
         self.window.grab_set()
         self.rcm.start()
         self.query()
         self.refresh()
+
+    def copy_report(self):
+        self.window.clipboard_clear()
+        self.window.clipboard_append(self.report_text)
 
     def query(self):
         if self.busy:
@@ -200,6 +210,24 @@ class ReadinessDialog:
         self.mapping.set("\n".join((ros_text,rcm_text,verdict,
                          "Чтение ROS…" if self.busy else self.error or
                          "Сравнение по времени приёма; без регистрации карты и изменения состояния.")))
+        context=commissioning_context(ros,now)
+        def fmt(topic, keys):
+            data=context[topic]
+            if not data["fresh"]:
+                return "/"+topic+": нет свежих данных"
+            fields=data["fields"]
+            return "/"+topic+": "+", ".join(f"{key}={value(fields[key])}" for key in keys)
+        diag_lines=[
+            fmt("status",("mode","error_type","raw_error_code","cs_isconnection","safety_plc_state")),
+            fmt("app_running_status",("master_mode","navigation_mode","sub_nav_mode","current_map","device_status","error_level")),
+            fmt("localizer_pose",("map_id","kuka_localizer_pose_quality","fps")),
+            fmt("localizer_pose_ext",("map_match_rate","pose_confidence","pose_source")),
+            fmt("planningStatus",("task_status","safe_status","error_type","error_code","remote_control_status")),
+        ]
+        self.diagnostic.set("\n".join(diag_lines))
+        self.report_text="\n".join((self.header.get(),self.context.get(),self.diagnostic.get(),self.mapping.get(),
+            "Условия стендового preflight (наблюдение):",
+            *(f"{r.state}: {r.field}={value(r.actual)}; ожидается {value(r.expected)}" for r in rows)))
         self.timer=self.window.after(400,self.refresh)
 
     def destroyed(self,event):

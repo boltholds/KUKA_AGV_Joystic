@@ -12,6 +12,7 @@ TOPICS = {
     "base_control_status": "BaseControlStatus",
     "battery": "BatteryInfo",
     "localizer_pose": "LocalizerPose",
+    "localizer_pose_ext": "LocalizerPoseExt",
     "app_running_status": "AppRunningStatus",
     "KeyPartStatus": "KeyPartStatus",
     "keypart": "KeyPartStatus",
@@ -109,7 +110,7 @@ def main():
                          durability=DurabilityPolicy.VOLATILE)
         for kind, type_name in TOPICS.items():
             message_type = getattr(msg, type_name, None)
-            if (kind in IDENTITY_FIELDS or kind == "planningStatus") and message_type is None:
+            if (kind in IDENTITY_FIELDS or kind in ("planningStatus", "localizer_pose_ext")) and message_type is None:
                 print("Optional telemetry type unavailable: " + type_name, file=sys.stderr, flush=True)
                 continue
             # Device reports share a topic; allow bursts from several devices.

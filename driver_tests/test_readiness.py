@@ -1,14 +1,16 @@
 import inspect
+import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 import readiness_bridge
-from readiness import checks, mapping_comparison, STATUS_FIELDS, BATTERY_FIELDS, WHEELS
+from readiness import checks, commissioning_context, mapping_comparison, STATUS_FIELDS, BATTERY_FIELDS, WHEELS
 from bench_pulse import permit
 from rcm_state import decode_state, PREFIX
 from rcm_state_panel import report_text
 from readiness_panel import request
+from ros_telemetry import parse_line, summary, remote_command, DEFAULT_NS
 
 
 def example():
@@ -69,6 +71,48 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(mapping_comparison(({"module_status":1},9),snap,10)[0],"consistent")
         self.assertEqual(mapping_comparison(({"module_status":0},9),snap,10)[0],"mismatch")
         self.assertEqual(mapping_comparison(({"module_status":1,"error_info":"bad"},9),snap,10)[0],"error")
+
+    def test_commissioning_context_preserves_source_fields(self):
+        ros = {
+            "status": ({"error_type": 1024, "raw_error_code": 0x8610,
+                        "localizer_normal": False}, 9.9),
+            "app_running_status": ({"master_mode": 2}, 9),
+            "localizer_pose": ({"map_id": 1, "kuka_localizer_pose_quality": 2,
+                                "fps": 0}, 9),
+            "localizer_pose_ext": ({"map_match_rate": 18,
+                                    "pose_confidence": 100}, 9),
+            "planningStatus": ({"safe_status": 0}, 1),
+        }
+        ctx = commissioning_context(ros, 10)
+        self.assertEqual(ctx["status"]["fields"]["raw_error_code"], 0x8610)
+        self.assertFalse(ctx["status"]["fields"]["localizer_normal"])
+        self.assertEqual(ctx["app_running_status"]["fields"]["master_mode"], 2)
+        self.assertEqual(ctx["localizer_pose"]["fields"]["kuka_localizer_pose_quality"], 2)
+        self.assertEqual(ctx["localizer_pose"]["fields"]["fps"], 0)
+        self.assertEqual(ctx["localizer_pose_ext"]["fields"]["map_match_rate"], 18)
+        self.assertIsNone(ctx["localizer_pose_ext"]["fields"]["pose_source"])
+        self.assertFalse(ctx["planningStatus"]["fresh"])
+        self.assertIsNone(ctx["planningStatus"]["fields"]["safe_status"])
+        self.assertFalse(commissioning_context({}, 10)["status"]["fresh"])
+
+    def test_extended_localizer_telemetry_is_read_only(self):
+        sample = {"type": "sample", "topic": "localizer_pose_ext",
+                  "data": {"map_match_rate": 18}, "sample_age": .1}
+        wire = b"KUKA_TELEMETRY " + json.dumps(sample).encode()
+        self.assertEqual(parse_line(wire)["data"]["map_match_rate"], 18)
+        records = {"localizer_pose": ({"kuka_localizer_pose_quality": 2, "fps": 0}, 9),
+                   "localizer_pose_ext": (sample["data"], 9)}
+        output = summary(records, 10, lambda v, unit="": str(v) + unit)
+        self.assertIn("Quality: 2", output)
+        self.assertIn("FPS (reported): 0", output)
+        self.assertIn("Map match (raw): 18", output)
+        cmd = remote_command(DEFAULT_NS)
+        self.assertIn("LocalizerPoseExt", cmd)
+        self.assertNotIn("create_publisher", cmd)
+
+    def test_mapping_failure_and_optimization(self):
+        self.assertEqual(mapping_comparison(({"module_status": 3}, 9), {}, 10)[0], "error")
+        self.assertEqual(mapping_comparison(({"module_status": 4}, 9), {}, 10)[0], "unknown")
 
     def test_status_request_only(self):
         src=inspect.getsource(readiness_bridge)

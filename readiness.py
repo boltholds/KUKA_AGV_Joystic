@@ -86,6 +86,31 @@ def checks(ros, now):
     return tuple(out)
 
 
+def commissioning_context(ros, now):
+    """Report separate source fields. Never infer a motion permission or a pose."""
+    sources = (
+        ("status", .5, ("mode", "error_type", "error_code", "raw_error_code",
+                          "localizer_normal", "cs_isconnection", "safety_plc_state")),
+        ("app_running_status", 10., ("master_mode", "navigation_mode", "sub_nav_mode",
+                                      "current_map", "device_status", "error_level", "amr_task_state")),
+        ("localizer_pose", 5., ("map_id", "kuka_localizer_pose_quality", "fps")),
+        ("localizer_pose_ext", 5., ("map_match_rate", "pose_confidence", "pose_source")),
+        ("planningStatus", 5., ("task_status", "safe_status", "error_type",
+                                  "error_code", "remote_control_status")),
+    )
+    out = {}
+    for topic, limit, fields in sources:
+        record = ros.get(topic)
+        data = recent(record, now, limit)
+        out[topic] = {
+            "age_s": age(record, now),
+            "fresh": data is not None,
+            "fields": {field: data.get(field) if data is not None else None
+                       for field in fields},
+        }
+    return out
+
+
 MAP_MAX_AGE = 8.0
 
 
@@ -97,10 +122,12 @@ def mapping_comparison(ros_record, rcm_snapshot, now):
     if ros is None:
         return "unknown", "Нет свежего ответа MappingModuleStatus"
     raw = ros.get("module_status")
-    if type(raw) is not int or raw not in (0,1,2):
+    if type(raw) is not int or raw not in (0,1,2,3,4):
         return "unknown", "Неизвестный ROS module_status"
-    if ros.get("error_info"):
+    if ros.get("error_info") or raw == 3:
         return "error", "MapperMain сообщает ошибку"
+    if raw == 4:
+        return "unknown", "MapperMain оптимизирует; прямое соответствие RCM не проверено"
     report = rcm_snapshot.get("report")
     rcm_age = rcm_snapshot.get("report_age")
     if not isinstance(report, dict) or not number(rcm_age) or not 0 <= rcm_age <= 3:
