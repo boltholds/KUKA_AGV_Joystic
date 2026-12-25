@@ -238,6 +238,7 @@ class App:
         map_menu.add_separator()
         map_menu.add_command(label="Open saved KUKA map (YAML/PGM)…",command=self.open_saved_map)
         map_menu.add_command(label="Map Manager (offline)…",command=self.open_map_manager)
+        map_menu.add_command(label="Mappinglog — фильтр наблюдений…",command=self.open_mappinglog_review)
         map_menu.add_command(label="Онлайн-картография (просмотр)…",command=self.open_online_mapping)
         map_menu.add_command(label="Guided SLAM (план оператора)…",command=self.open_guided_mapping)
         map_menu.add_checkbutton(label="Stationary cloud accumulation",variable=self.accumulated_preview,command=self.change_preview)
@@ -632,6 +633,18 @@ class App:
             messagebox.showerror("Map Manager","Install requirements.txt (numpy is required).",parent=self.root)
             return
         self.map_manager_dialog=MapManagerDialog(self.root)
+
+    def open_mappinglog_review(self):
+        if self.real_session.busy or self.combined_armed or any(d and d.window.winfo_exists() for d in
+                (self.bench_dialog,self.mapping_dialog,self.mission_dialog,self.work_mode_dialog,
+                 self.saved_map_dialog,self.auto_mapping_dialog,self.live_exploration_dialog,self.map_manager_dialog,
+                 self.online_mapping_dialog,self.guided_mapping_dialog)):
+            messagebox.showinfo("Mappinglog","Закройте активные окна управления.",parent=self.root)
+            return
+        self.clear_input()
+        self.real_verified.set(False)
+        from mappinglog_review_panel import MappinglogReviewDialog
+        MappinglogReviewDialog(self.root)
 
     def open_online_mapping(self):
         dialog=self.online_mapping_dialog
