@@ -225,6 +225,7 @@ class App:
         file_menu.add_command(label="Settings…",command=self.settings)
         file_menu.add_command(label="Diagnostics…",command=self.open_diagnostics)
         file_menu.add_command(label="Ошибки робота…",command=self.open_robot_errors)
+        file_menu.add_command(label="Распарковка — состояние…",command=self.open_undock_status)
         file_menu.add_command(label="Состояние оборудования…",command=self.open_equipment_status)
         file_menu.add_command(label="Камеры — просмотр…",command=self.open_camera_preview)
         file_menu.add_command(label="Штатное состояние RCM…",command=self.open_rcm_state)
@@ -338,6 +339,7 @@ class App:
         self.telemetry_canvas.pack(fill="both",expand=True,padx=8,pady=6)
         self.health_label=tk.Label(side,text="No recent data",bg=self.panel,fg=self.fg,justify="left",anchor="w",wraplength=235,height=4)
         self.health_label.pack(fill="x",padx=12,pady=(0,4))
+        ttk.Button(side,text="Распарковка — состояние…",command=self.open_undock_status).pack(fill="x",padx=12,pady=(0,4))
         ttk.Button(side,text="Ошибки робота…",command=self.open_robot_errors).pack(fill="x",padx=12,pady=(0,8))
         self.rendered={}
         self.last_render=-1.0
@@ -547,6 +549,16 @@ class App:
             self.rcm_state_dialog=RCMStateDialog(self.root,self.ssh_host.get())
         except ValueError as exc:
             messagebox.showerror("RCM",str(exc),parent=self.root)
+
+    def open_undock_status(self):
+        dialog=getattr(self,"undock_dialog",None)
+        if dialog and dialog.window.winfo_exists():
+            dialog.window.lift()
+            return
+        self.clear_input()
+        self.real_verified.set(False)
+        from undock_status import UndockDialog
+        self.undock_dialog=UndockDialog(self)
 
     def open_robot_errors(self):
         self.clear_input()
