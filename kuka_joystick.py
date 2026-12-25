@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import ttk, simpledialog, messagebox, filedialog
 from bench_desktop import BenchDialog, pad_key
 from main_bench import MainBenchSession, combined_completed
+from speed_trial import SpeedTestDialog
 from main_keys import PHYSICAL_KEYS, combined_action, spin_intent, motion_key
 from robot_shadow import MotionShadow
 from map_view import Viewport, MapState, OccupancyMap, AgvIcon, map_identifier
@@ -174,6 +175,7 @@ class App:
         self.preview_scale=35.
         self.preview_image=None
         self.diagnostics=None
+        self.speed_test_dialog=None
         self.error_dialog=None
         self.error_history=ErrorHistory()
         self.equipment_monitor=EquipmentMonitor()
@@ -224,6 +226,7 @@ class App:
         file_menu=tk.Menu(menu,tearoff=False)
         file_menu.add_command(label="Settings…",command=self.settings)
         file_menu.add_command(label="Diagnostics…",command=self.open_diagnostics)
+        file_menu.add_command(label="Скоростной тест — запись…",command=self.open_speed_test)
         file_menu.add_command(label="Копировать журнал управления",command=self.copy_control_log)
         file_menu.add_command(label="Ошибки робота…",command=self.open_robot_errors)
         file_menu.add_command(label="Распарковка — состояние…",command=self.open_undock_status)
@@ -582,6 +585,12 @@ class App:
             return
         self.error_dialog=RobotErrorsDialog(self)
         self.error_dialog.update(time.monotonic())
+
+    def open_speed_test(self):
+        if self.speed_test_dialog and self.speed_test_dialog.window.winfo_exists():
+            self.speed_test_dialog.window.lift()
+            return
+        self.speed_test_dialog=SpeedTestDialog(self.root)
 
     def open_diagnostics(self):
         self.clear_input()
@@ -955,6 +964,8 @@ class App:
         self.ros_reader.start()
 
     def disconnect_ros(self):
+        if self.speed_test_dialog and self.speed_test_dialog.window.winfo_exists():
+            self.speed_test_dialog.stop("ROS отключён")
         if self.survey is not None:
             self.survey.stop()
             self.survey_button.configure(text="Картография")
@@ -1453,6 +1464,8 @@ class App:
             except queue.Empty: break
             if g!=self.ros_generation: continue
             if k=="ended":
+                if self.speed_test_dialog and self.speed_test_dialog.window.winfo_exists():
+                    self.speed_test_dialog.stop("Связь прервана")
                 if self.survey is not None: self.survey.stop()
                 self.ros_messages.clear()
                 self.error_history.reset()
@@ -1471,6 +1484,8 @@ class App:
                 self.equipment_monitor.observe(kind,data,received)
                 self.dashboard.observe(kind,data,received)
                 if kind=="status":
+                    if self.speed_test_dialog and self.speed_test_dialog.window.winfo_exists():
+                        self.speed_test_dialog.observe(data,received,sample_time,sequence,time.monotonic())
                     self.error_history.observe(data,received)
                     self.shadow.observe(data,received,sample_time,sequence)
                 set_changed(self.ros_status,"ROS 2 connected — shared SSH; see sample age")
