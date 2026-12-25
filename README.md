@@ -48,9 +48,10 @@ not change sudoers, robot firmware or persistent configuration.
 
 ## Manual commissioning
 
-Select Real bench (default) for keyboard WASD or mouse joystick, Real all
-for keyboard WASD/Q/E/up/down with one active axis, Real tray for Q/E, or
-Real lift for up/down. Confirm the rated unloaded restrained stand, clear
+Select Real bench (default) for keyboard WASD (Q/E alias A/D) or mouse joystick, Real all
+for WASD/Q/E chassis, Left/Right tray and Up/Down lift with one active axis,
+Real tray for Left/Right, or Real lift for Up/Down. Physical key validation
+remains distinct from canonical worker keys. Confirm the rated unloaded restrained stand, clear
 hazard areas, verified independent safeguards and operator-attended hardware
 E-stop. Connect, then explicitly prepare. In Real all select an axis and
 press again after READY; a new task requires the preceding task to report rest.
@@ -519,3 +520,23 @@ ROBOTLASER70/71, без SSH, DDS или NNG. Слева — все валидн�
 не обозначает свободное пространство. Окно не создаёт навигационную
 карту, не удаляет препятствия из штатной карты, не меняет параметры
 сенсоров и не отправляет команды роботу.
+
+
+### Картография в главном окне (диагностическая запись)
+
+В Map → «Картография — начать/остановить» или кнопка «Картография»
+в панели Navigation запускает пассивное чтение LiDAR SHM и odom_raw
+через уже подключённый SSH. Наблюдения накапливаются в локальной системе
+первой одометрической позы, с проверкой свежести и разницы меток до 50 мс,
+сеткой 10 см и пределами размера/длительности. Разрыв данных, смена
+системы координат или скачок одометрии останавливает накопление. Цвет
+показывает повторяемость, а не гарантированную занятость. Прореживание
+визуализации больших записей не меняет данные записи.
+
+Остановите запись, затем Map → «Сохранить диагностическую карту…»:
+формат *.diagnostic.json намеренно не совместим с импортом навигационных
+карт; он содержит ячейки наблюдений и одометрический след. Старые карты
+робота, условия допуска движения, штатный MapperMain и сенсоры не
+изменяются. Для навигации требуется отдельно проверенная и штатно
+зарегистрированная карта с достоверной локализацией. Режим не разрешает
+перемещение на полу и не запускает движение автоматически.
