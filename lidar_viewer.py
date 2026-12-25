@@ -1,13 +1,16 @@
 """Tkinter read-only viewer for the existing authenticated SSHReader."""
 from collections import deque
 import json
+import math
 from pathlib import Path
 import queue
 import threading
 import time
 import tkinter as tk
+from xml.etree.ElementTree import ParseError
 from tkinter import ttk, filedialog, messagebox
 
+from dock_diagnostics import load_model, fit_model, transform
 from lidar_protocol import (PREFIX, MAX_LINE, RESOLUTION, EXTRINSICS,
                             parse_record, fresh, points, raster_cells, relative_pose)
 
@@ -97,6 +100,21 @@ class LidarViewer:
         self.status = tk.StringVar(value="Подключение через общий SSH…")
         self.stats = tk.StringVar(value="Ожидание данных")
         self.record_status = tk.StringVar(value="")
+        self.dock_mode = tk.BooleanVar(value=False)
+        self.dock_angle = tk.StringVar(value="0")
+        self.dock_status = tk.StringVar(value="Выберите центр станции на заднем скане")
+        self.native_status = tk.StringVar(value="Штатный детектор: ожидание сообщений")
+        self.dock_seed = None
+        self.dock_snapshot = None
+        self.dock_fit = None
+        self.dock_generation = 0
+        self.dock_busy = False
+        self.dock_events = queue.Queue(maxsize=1)
+        self.dock_model = None
+        try:
+            self.dock_model = load_model()
+        except (OSError, ValueError, KeyError, AttributeError, ParseError) as exc:
+            self.dock_status.set("Ошибка шаблона: "+str(exc))
         top = ttk.Frame(self.window, padding=10)
         top.pack(fill="x")
         ttk.Label(top, text="Лазерные сканы · система координат робота", font=("Segoe UI", 13, "bold")).pack(anchor="w")
@@ -109,15 +127,136 @@ class LidarViewer:
         ttk.Scale(controls, from_=2, to=20, variable=self.zoom).pack(side="left", fill="x", expand=True)
         self.record_button = ttk.Button(controls, text="Запись JSONL…", command=self.toggle_record)
         self.record_button.pack(side="right", padx=8)
+        ttk.Checkbutton(top, text="Зарядная станция (диагностика)", variable=self.dock_mode,
+                        command=self.toggle_dock).pack(anchor="w", pady=(3,0))
+        self.dock_controls = ttk.Frame(top)
+        ttk.Label(self.dock_controls, text="Угол шаблона, °").pack(side="left")
+        ttk.Spinbox(self.dock_controls, from_=-180, to=180, increment=5, width=6,
+                    textvariable=self.dock_angle).pack(side="left", padx=4)
+        self.fit_button = ttk.Button(self.dock_controls, text="Снимок + анализ", command=self.start_dock_fit)
+        self.fit_button.pack(side="left", padx=4)
+        ttk.Button(self.dock_controls, text="Живой скан", command=self.clear_dock).pack(side="left", padx=4)
+        self.dock_label = ttk.Label(top, textvariable=self.dock_status, wraplength=950)
+        self.native_label = ttk.Label(top, textvariable=self.native_status, wraplength=950)
         ttk.Label(top, textvariable=self.status, wraplength=950).pack(anchor="w")
         ttk.Label(top, textvariable=self.stats, wraplength=950).pack(anchor="w")
         ttk.Label(top, textvariable=self.record_status).pack(anchor="w")
         self.canvas = tk.Canvas(self.window, background="#101a22", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        self.canvas.bind("<Button-1>", self.select_dock)
         ttk.Label(self.window, text="Только диагностика · неизвестное пространство не считается свободным · контур корпуса условный · одометрия не локализация", wraplength=1000).pack(padx=10, pady=(0, 8))
         self.worker = threading.Thread(target=run_reader, args=(reader,self.stop,self.events), daemon=True)
         self.worker.start()
         self.timer = self.window.after(200, self.tick)
+
+    def toggle_dock(self):
+        self.clear_dock()
+        if self.dock_mode.get():
+            self.original_view = (self.front.get(), self.rear.get(), self.path.get(),
+                                  self.mode.get(), self.zoom.get())
+            self.front.set(False)
+            self.rear.set(True)
+            self.path.set(False)
+            self.mode.set("Точки")
+            self.zoom.set(2)
+            self.dock_controls.pack(anchor="w", fill="x")
+            self.dock_label.pack(anchor="w")
+            self.native_label.pack(anchor="w")
+        else:
+            if hasattr(self, "original_view"):
+                for variable,value in zip((self.front,self.rear,self.path,self.mode,self.zoom),self.original_view):
+                    variable.set(value)
+            for widget in (self.dock_controls, self.dock_label, self.native_label):
+                widget.pack_forget()
+
+    def clear_dock(self):
+        self.dock_generation += 1
+        self.dock_snapshot = self.dock_fit = None
+        self.dock_seed = None
+        self.dock_status.set("Кликните по центру зарядки на заднем скане; затем «Снимок + анализ»")
+
+    def select_dock(self, event):
+        if not self.dock_mode.get():
+            return
+        self.clear_dock()
+        w,h = self.canvas.winfo_width(), self.canvas.winfo_height()
+        scale = min(w,h)/(2*max(2,self.zoom.get()))
+        self.dock_seed = ((h/2-event.y)/scale,(w/2-event.x)/scale)
+        self.dock_status.set("Опорная точка %.2f / %.2f м · проверьте угол и нажмите «Снимок + анализ»" % self.dock_seed)
+
+    def start_dock_fit(self):
+        if self.dock_busy or not self.dock_seed or not self.dock_model:
+            self.dock_status.set("Нет шаблона или опорной точки; дождитесь завершения анализа")
+            return
+        try:
+            angle = float(self.dock_angle.get())
+            if not math.isfinite(angle) or abs(angle)>180:
+                raise ValueError()
+        except ValueError:
+            self.dock_status.set("Угол должен быть числом от −180 до 180°")
+            return
+        if not self.latest or self.error or not self.reader.is_ready():
+            self.dock_status.set("Нет подключения или свежего кадра")
+            return
+        raw, scans, received = self.latest
+        rear = scans.get("rear")
+        if not rear or time.monotonic()-received > .8 or not fresh(rear.stamp,raw["wall_ms"]):
+            self.dock_status.set("Нет свежего заднего скана")
+            return
+        self.dock_generation += 1
+        generation = self.dock_generation
+        self.dock_snapshot = (tuple(points(rear,"rear")), rear.stamp)
+        self.dock_fit = None
+        model, pts = self.dock_model, self.dock_snapshot[0]
+        seed = (*self.dock_seed, math.radians(angle))
+        self.dock_busy = True
+        self.fit_button.config(state="disabled")
+        self.dock_status.set("Анализ отдельного зафиксированного кадра…")
+        def work():
+            try:
+                result = fit_model(model,pts,seed)
+                self.dock_events.put_nowait((generation,result,None))
+            except Exception as exc:
+                self.dock_events.put_nowait((generation,None,str(exc)))
+        threading.Thread(target=work,daemon=True).start()
+
+    def poll_dock(self):
+        try:
+            generation, result, error = self.dock_events.get_nowait()
+        except queue.Empty:
+            return
+        self.dock_busy = False
+        self.fit_button.config(state="normal")
+        if generation != self.dock_generation:
+            return
+        self.dock_fit = result
+        if error or result is None:
+            self.dock_status.set("Снимок: "+(error or "нет точек около опоры"))
+            return
+        x,y,a = result.pose
+        self.dock_status.set(
+            ("Гипотеза контура" if result.accepted else "Не подтверждено")
+            + f" · x={x:.3f}, y={y:.3f} м, θ={math.degrees(a):.1f}°"
+            + f" · покрытие {result.coverage:.0%} · RMS (огранич.) {result.rms*1000:.1f} мм"
+            + " · группы "+"/".join(f"{p:.0%}" for p in result.legs)
+            + f" · выступы {sum(result.tips)}/2")
+
+    def show_native(self, raw):
+        if not raw:
+            self.native_status.set("Штатный детектор: нет свежей телеметрии")
+            return
+        detector = raw.get("detector") or {}
+        result, pose = detector.get("result"), detector.get("pose")
+        parts = []
+        if result and fresh(result["received_ms"],raw["wall_ms"],limit=1500):
+            parts.append(f"object_result: x={result['x']:.3f}, y={result['y']:.3f}, "
+                         f"θ={result['theta']:.3f} rad, score={result['score']:.3f} (кадр не установлен)")
+        if (pose and fresh(pose["received_ms"],raw["wall_ms"],limit=1500)
+                and fresh(pose["stamp_ms"],raw["wall_ms"],limit=1500)):
+            parts.append(f"object_pose: {pose['frame'] or '?'} → "
+                         f"{pose['charging_x']:.3f}, {pose['charging_y']:.3f}, "
+                         f"{pose['charging_theta']:.3f} rad")
+        self.native_status.set("Штатный детектор (live, отдельно от снимка): "+(" | ".join(parts) if parts else "нет свежих сообщений (не запускается приложением)"))
 
     def toggle_record(self):
         if self.record:
@@ -172,6 +311,7 @@ class LidarViewer:
                 except (OSError, ValueError) as exc:
                     self.finish_record()
                     self.record_status.set("Ошибка записи: "+str(exc))
+        self.poll_dock()
         self.draw()
         self.timer = self.window.after(200, self.tick)
 
@@ -224,10 +364,39 @@ class LidarViewer:
                     for o in self.trail:
                         coords.extend(xy(*relative_pose(o["x"],o["y"],odom)))
                     c.create_line(*coords,fill="#85abed",width=2)
+        if self.dock_mode.get():
+            self.show_native(raw)
+            if self.dock_snapshot is not None:
+                # The fitted overlay and point cloud are from the same frozen rear frame.
+                c.delete("all")
+                for i in range(-view,view+1):
+                    c.create_line(*xy(-view,i),*xy(view,i),fill="#22333e")
+                    c.create_line(*xy(i,-view),*xy(i,view),fill="#22333e")
+                c.create_text(12,12,anchor="nw",fill="#eeb266",
+                              text=f"СНИМОК заднего лидара · {self.dock_snapshot[1]} ms · не live")
+                for x,y in self.dock_snapshot[0]:
+                    a,b=xy(x,y)
+                    if 0<=a<=w and 0<=b<=h: c.create_oval(a-1,b-1,a+1,b+1,fill="#eeb266",outline="")
+                if self.dock_fit is not None:
+                    fit=self.dock_fit
+                    color="#6ae3bd" if fit.accepted else "#e97575"
+                    for leg in self.dock_model.legs:
+                        coords=[v for p in leg for v in xy(*transform(p,fit.pose))]
+                        c.create_line(*coords,fill=color,width=2)
+                    for poly in self.dock_model.free:
+                        coords=[v for p in poly+(poly[0],) for v in xy(*transform(p,fit.pose))]
+                        c.create_line(*coords,fill="#91a9b5",dash=(4,4))
+                    a,b=xy(*fit.pose[:2])
+                    c.create_oval(a-4,b-4,a+4,b+4,outline=color,width=2)
+            if self.dock_seed is not None:
+                a,b=xy(*self.dock_seed)
+                c.create_line(a-6,b,a+6,b,fill="#fff")
+                c.create_line(a,b-6,a,b+6,fill="#fff")
         if raw is None:
             self.stats.set("Нет свежих данных")
             if self.error: self.status.set("LiDAR: "+self.error)
-            c.create_text(cx,cy-45,fill="#a9c1ce",text="Ожидание свежих кадров")
+            if not (self.dock_mode.get() and self.dock_snapshot is not None):
+                c.create_text(cx,cy-45,fill="#a9c1ce",text="Ожидание свежих кадров")
         # Schematic: only sensor positions are calibrated; no safety footprint.
         a,b=xy(.5,.3); d,e=xy(-.5,-.3)
         c.create_rectangle(min(a,d),min(b,e),max(a,d),max(b,e),fill="#263944",outline="#7895a2",dash=(4,3))

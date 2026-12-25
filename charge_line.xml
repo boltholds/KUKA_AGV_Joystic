@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<navLoadInfo name="root">
+  <children>
+    <navLoadInfo name="Cradle43FWD@19219441">
+      <transformationToParent><pose x="0" y="0" theta="0"/></transformationToParent>
+      <attribute name="minMatchLegNum" type="Int">5</attribute>
+      <attribute name="minMatchPointNumEachLeg" type="Int">3</attribute>
+      <attribute name="detectionModel" type="LayerGroup">
+        <layer name="detectionModel" groupName="" domainRange="">
+          <shape><polygon points="-0.0035,0.2475 -0.0035,0.234 0,0.234 0,0.205 0.0015,0.205 0.0515,0.155 0.0015,0.205 0,0.205 0,0.234 -0.0035,0.234"/></shape>
+          <shape><polygon points="0.0515,0.155 0.0015,0.105 0,0.105 0.0015,0.105"/></shape>
+          <shape><polygon points="0,0.105 0,-0.105"/></shape>
+          <shape><polygon points="0,-0.105 0.0015,-0.105 0.0515,-0.155 0.0015,-0.105"/></shape>
+          <shape><polygon points="0.0515,-0.155 0.0015,-0.205 0,-0.205 0,-0.234 -0.0035,-0.234 -0.0035,-0.2475 -0.0035,-0.234 0,-0.234 0,-0.205 0.0015,-0.205"/></shape>
+        </layer>
+      </attribute>
+      <attribute name="freespaceModel" type="LayerGroup">
+        <layer name="1"><shape><polygon points="0.1,0.2 0.1,-0.2 0.2,-0.2 0.2,0.2"/></shape></layer>
+      </attribute>
+    </navLoadInfo>
+  </children>
+</navLoadInfo>

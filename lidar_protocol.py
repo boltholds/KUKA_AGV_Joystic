@@ -72,6 +72,20 @@ def parse_record(line):
     if odom is not None:
         if not isinstance(odom, dict) or not all(finite(odom.get(k)) for k in ("stamp_ms", "x", "y", "yaw")) or not all(isinstance(odom.get(k), str) for k in ("frame", "child")):
             raise ValueError("Invalid odometry")
+    detector = obj.get("detector")
+    if detector is not None:
+        if not isinstance(detector, dict) or set(detector) != {"result", "pose"}:
+            raise ValueError("Invalid detector envelope")
+        for key, fields in (
+            ("result", ("x", "y", "theta", "score", "received_ms")),
+            ("pose", ("rotation_x", "rotation_y", "rotation_theta", "charging_x",
+                      "charging_y", "charging_theta", "received_ms", "stamp_ms")),
+        ):
+            item = detector[key]
+            if item is not None and (not isinstance(item, dict)
+                    or not all(finite(item.get(k)) for k in fields)
+                    or (key == "pose" and not isinstance(item.get("frame"), str))):
+                raise ValueError("Invalid detector record")
     return obj, decoded
 
 
