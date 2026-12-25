@@ -10,6 +10,7 @@ from bench_desktop import worker, HeldInput
 from bench_pulse import KEY_DIRECTIONS, TRAY_KEYS, LIFT_KEYS, BENCH_SPEEDS, validate_bench_speeds
 
 SWITCH_WAIT = 5.0
+DEFAULT_BENCH_SPEEDS = (.01, .01)  # start main chassis at minimum, independent of caps
 COMBINED_KEYS = tuple(KEY_DIRECTIONS)+tuple(TRAY_KEYS)+tuple(LIFT_KEYS)
 
 def axis_mode(key):
@@ -50,7 +51,7 @@ class MainBenchSession:
         self.pending_until=0.
         self.rearming=False
         self.mode="continuous"
-        self._speeds=BENCH_SPEEDS
+        self._speeds=validate_bench_speeds(DEFAULT_BENCH_SPEEDS)
 
     @property
     def speeds(self):
