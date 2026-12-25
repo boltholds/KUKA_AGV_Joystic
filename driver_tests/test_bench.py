@@ -329,6 +329,18 @@ class HeldModeTests(unittest.TestCase):
         self.assertIn('input released',reason)
         self.assertTrue(all(d=='forward' for _,d in frames))
 
+    def test_continuous_renewals_past_55_seconds_then_release(self):
+        from unittest.mock import patch
+        clock=[0.]; frames=[]
+        def spin(): clock[0]+=.01
+        def renew(seq,direction,end,spin,check,ok):
+            return True if clock[0]<65. else 'released'
+        with patch('bench_pulse.time.monotonic',lambda:clock[0]):
+            reason=held_loop('forward',lambda d:frames.append(clock[0]),spin,
+                             lambda **kw:None,lambda:True,renew,duration=None)
+        self.assertGreater(frames[-1],60.)
+        self.assertEqual(reason,'operator released')
+
     def test_continuous_guard_change_after_one_second(self):
         from unittest.mock import patch
         clock=[0.]; frames=[]
