@@ -42,3 +42,17 @@ def spin_intent(physical):
     if action and action.intent == "spin_right":
         return "E: разворот на месте вправо"
     return None
+
+
+def motion_key(event, *, windows):
+    """Normalize Tk's Windows virtual-key code independently of text layout.
+
+    This is only an input label; the existing physical-hold/focus guards still
+    decide whether a key may start or renew a real command.
+    """
+    symbol = str(event.keysym).upper()
+    if windows:
+        codes = {ord(key): key for key in "WASDQE"}
+        codes.update({0x25: "LEFT", 0x26: "UP", 0x27: "RIGHT", 0x28: "DOWN"})
+        return codes.get(getattr(event, "keycode", None), symbol)
+    return symbol
