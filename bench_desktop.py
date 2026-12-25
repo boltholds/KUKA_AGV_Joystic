@@ -91,7 +91,12 @@ def worker(reader, direction, events, go, cancel, intent, held, speeds=BENCH_SPE
                 events.put(('log', token+' sent over SSH; waiting for robot result.'))
             time.sleep(.005 if direction=='tray_hold' else .02)
         if not cancel.is_set():
-            events.put(('log', 'Connection ended or timed out; physical stop not established by this client.'))
+            if time.monotonic() >= deadline:
+                reason = ("Control response watchdog expired" if sent and direction in ('continuous','combined_chassis')
+                          else "Preparation response timeout" if not sent else "Bounded test response timeout")
+            else:
+                reason = "Control connection ended without a final result"
+            events.put(('log', 'CONTROL_ERROR: '+reason+'; physical stop not established by this client.'))
     except Exception as exc:
         events.put(('log', 'SSH/ROS error: '+str(exc)))
     finally:
