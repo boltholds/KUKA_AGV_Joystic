@@ -294,6 +294,26 @@ class App:
         self.control_select.bind("<<ComboboxSelected>>",self.control_changed)
         self.input_hint=self.label(left,"WASD — шасси; Q/E — разворот",self.panel,10)
         self.input_hint.pack()
+        speed_panel=tk.Frame(left,bg=self.panel)
+        speed_panel.pack(fill="x",padx=12,pady=(5,0))
+        self.bench_speed_vars=[]
+        self.bench_speed_text=[]
+        self.bench_speed_sliders=[]
+        self.bench_speed_state=None
+        for index,(name,unit,initial) in enumerate(zip(
+                ("Линейная","Угловая"),("м/с","рад/с"),self.real_session.speeds)):
+            row=tk.Frame(speed_panel,bg=self.panel)
+            row.pack(fill="x")
+            var=tk.DoubleVar(value=initial)
+            label=tk.StringVar(value=f"{initial:.3f} {unit}")
+            self.bench_speed_vars.append(var)
+            self.bench_speed_text.append(label)
+            tk.Label(row,text=name,bg=self.panel,fg=self.fg,width=10,anchor="w").pack(side="left")
+            slider=ttk.Scale(row,from_=.01,to=.03,variable=var,orient="horizontal",
+                             command=lambda value,i=index:self.change_bench_speed(i,value))
+            slider.pack(side="left",fill="x",expand=True)
+            self.bench_speed_sliders.append(slider)
+            tk.Label(row,textvariable=label,bg=self.panel,fg=self.accent,width=12,anchor="e").pack(side="right")
         self.real_panel=tk.Frame(left,bg=self.panel)
         self.real_check=ttk.Checkbutton(self.real_panel,variable=self.real_verified,text="Restrained stand / guards / E-stop",command=self.real_check_changed)
         self.real_check.pack()
@@ -471,16 +491,9 @@ class App:
         ssh_password=tk.StringVar(window)
         ttk.Entry(body,textvariable=ssh_password,show="*",width=38).pack(fill="x")
         ttk.Label(body,text="Leave blank to use .env or prompt. Never saved to disk.",wraplength=350).pack(anchor="w",pady=4)
-        speeds=[]
-        for label,initial in zip(("Bench linear request (m/s)","Bench angular request (rad/s)"),self.real_session.speeds):
-            v=tk.DoubleVar(window,value=initial)
-            ttk.Label(body,text=label).pack(anchor="w")
-            tk.Scale(body,from_=.01,to=.03,resolution=.005,variable=v,orient="horizontal").pack(fill="x")
-            speeds.append(v)
         def apply():
             if self.real_session.busy or self.ros_reader is not None or self.client is not None or self.nng_reader is not None:
                 return
-            self.real_session.configure_speeds(*(v.get() for v in speeds))
             for target,var in fields: target.set(var.get())
             selected=(self.ssh_host.get().strip(),self.ssh_user.get().strip(),self.ros_ns.get().strip())
             self.ssh_password_override=(selected,ssh_password.get()) if ssh_password.get() else None
@@ -992,6 +1005,36 @@ class App:
         if not self.real_verified.get() and (self.real_session.busy or getattr(self,"combined_armed",False)):
             self.clear_input()
 
+    def bench_speed_locked(self):
+        return (self.real_session.busy or self.combined_armed
+                or self.control_mode.get() not in ("Real bench","Real all")
+                or bool(self.bench_dialog and self.bench_dialog.window.winfo_exists()))
+
+    def change_bench_speed(self,index,value):
+        # The slider sets the next session profile only. No command is sent here.
+        old=self.real_session.speeds
+        try:
+            if not self.bench_speed_locked():
+                requested=list(old)
+                requested[index]=round(float(value),3)
+                if tuple(requested)!=old:
+                    self.real_session.configure_speeds(*requested)
+                    self.real_verified.set(False)
+                    self.real_status.set("Скорость изменена — подтвердите условия заново")
+        except (ValueError,RuntimeError,OverflowError):
+            pass
+        for i,speed in enumerate(self.real_session.speeds):
+            # Setting a Tk variable directly does not invoke ttk.Scale.command.
+            self.bench_speed_vars[i].set(speed)
+            self.bench_speed_text[i].set(f"{speed:.3f} "+("м/с" if i==0 else "рад/с"))
+
+    def refresh_bench_speed_controls(self):
+        state="disabled" if self.bench_speed_locked() else "normal"
+        if state!=self.bench_speed_state:
+            for slider in self.bench_speed_sliders:
+                slider.configure(state=state)
+            self.bench_speed_state=state
+
     def prepare_real(self):
         if not self.real_mode() or not self.real_verified.get() or self.real_session.busy:
             return
@@ -1442,6 +1485,7 @@ class App:
                 self.control_select.configure(state="readonly")
                 self.real_prepare.configure(state="normal")
         self.check_focus()
+        self.refresh_bench_speed_controls()
         if self.real_session.busy:
             allowed=(self.real_mode() and self.real_verified.get()
                      and safe_focus_get(self.root) is self.pad)
