@@ -1,10 +1,44 @@
-"""Physical keyboard mapping for the main combined mode, separate from wire keys."""
-from main_bench import axis_mode
+"""Map physical keys to explicit control intent and existing transport tokens.
 
-PHYSICAL_TO_WIRE={"W":"W","A":"A","S":"S","D":"D","Q":"A","E":"D",
-                  "LEFT":"Q","RIGHT":"E","UP":"UP","DOWN":"DOWN"}
-PHYSICAL_KEYS=tuple(PHYSICAL_TO_WIRE)
+Transport tokens are scoped by axis: Q/E on the wire remain tray commands.
+No change to the robot protocol or to bench preflight.
+"""
+from typing import NamedTuple
+
+
+class KeyAction(NamedTuple):
+    axis: str
+    wire: str
+    intent: str
+
+
+KEY_ACTIONS = {
+    "W": KeyAction("combined_chassis", "W", "forward"),
+    "A": KeyAction("combined_chassis", "A", "turn_left"),
+    "S": KeyAction("combined_chassis", "S", "reverse"),
+    "D": KeyAction("combined_chassis", "D", "turn_right"),
+    "Q": KeyAction("combined_chassis", "A", "spin_left"),
+    "E": KeyAction("combined_chassis", "D", "spin_right"),
+    "LEFT": KeyAction("tray_hold", "Q", "tray_left"),
+    "RIGHT": KeyAction("tray_hold", "E", "tray_right"),
+    "UP": KeyAction("lift_cycle", "UP", "lift_up"),
+    "DOWN": KeyAction("lift_cycle", "DOWN", "lift_down"),
+}
+
+PHYSICAL_KEYS = tuple(KEY_ACTIONS)
+PHYSICAL_TO_WIRE = {key: action.wire for key, action in KEY_ACTIONS.items()}
+
 
 def combined_action(physical):
-    wire=PHYSICAL_TO_WIRE.get(physical)
-    return (axis_mode(wire),wire) if wire is not None else (None,None)
+    action = KEY_ACTIONS.get(physical)
+    return (action.axis, action.wire) if action else (None, None)
+
+
+def spin_intent(physical):
+    """Display-only intention; never treat it as wheel feedback."""
+    action = KEY_ACTIONS.get(physical)
+    if action and action.intent == "spin_left":
+        return "Q: разворот на месте влево"
+    if action and action.intent == "spin_right":
+        return "E: разворот на месте вправо"
+    return None
