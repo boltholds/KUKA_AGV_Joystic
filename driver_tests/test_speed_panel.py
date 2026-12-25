@@ -26,12 +26,20 @@ class SpeedPanelTests(unittest.TestCase):
         self.app.control_mode.get.return_value="Real bench"
         self.app.bench_speed_locked=lambda:self.methods["bench_speed_locked"](self.app)
 
+    def test_default_is_minimum_in_new_chassis_session(self):
+        from unittest.mock import patch
+        session=MainBenchSession()
+        self.assertEqual(session.speeds,(.01,.01))
+        with patch("main_bench.threading.Thread") as thread:
+            self.assertTrue(session.start(Mock(is_ready=Mock(return_value=True))))
+            self.assertEqual(thread.call_args.kwargs["args"][-1],(.01,.01))
+
     def test_select_independent_bench_speeds(self):
         update=self.methods["change_bench_speed"]
-        update(self.app,0,"0.01")
+        update(self.app,0,"0.02")
         update(self.app,1,"0.025")
-        self.assertEqual(self.app.real_session.speeds,(.01,.025))
-        self.assertEqual(message(SimpleNamespace,"forward",self.app.real_session.speeds).max_vx,.01)
+        self.assertEqual(self.app.real_session.speeds,(.02,.025))
+        self.assertEqual(message(SimpleNamespace,"forward",self.app.real_session.speeds).max_vx,.02)
         self.assertEqual(message(SimpleNamespace,"turn",self.app.real_session.speeds).max_wx,.025)
         self.app.real_verified.set.assert_called_with(False)
 
@@ -41,13 +49,13 @@ class SpeedPanelTests(unittest.TestCase):
             self.app.real_session.busy=condition=="busy"
             self.app.combined_armed=condition=="armed"
             self.app.control_mode.get.return_value="Real tray" if condition=="tray" else "Real bench"
-            update(self.app,0,"0.01")
-            self.assertEqual(self.app.real_session.speeds,(.03,.03))
+            update(self.app,0,"0.03")
+            self.assertEqual(self.app.real_session.speeds,(.01,.01))
 
     def test_reject_out_of_range(self):
         for value in ("0","0.031","nan","inf","invalid"):
             self.methods["change_bench_speed"](self.app,0,value)
-            self.assertEqual(self.app.real_session.speeds,(.03,.03))
+            self.assertEqual(self.app.real_session.speeds,(.01,.01))
 
     def test_controls_disable_while_busy(self):
         refresh=self.methods["refresh_bench_speed_controls"]
