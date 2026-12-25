@@ -242,6 +242,7 @@ class App:
         map_menu.add_checkbutton(label="Stationary cloud accumulation",variable=self.accumulated_preview,command=self.change_preview)
         map_menu.add_command(label="Reset accumulated cloud",command=self.reset_accumulation)
         map_menu.add_command(label="Import occupancy map…",command=self.import_map)
+        map_menu.add_command(label="Лидары — просмотр…",command=self.open_lidar_viewer)
         map_menu.add_command(label="Export draft waypoints…",command=self.export_waypoints)
         map_menu.add_command(label="Clear draft waypoints",command=self.clear_waypoints)
         menu.add_cascade(label="Map",menu=map_menu)
@@ -475,6 +476,10 @@ class App:
         ttk.Button(body,text="Apply",command=apply).pack(side="right",pady=8)
         ttk.Button(body,text="Cancel",command=window.destroy).pack(side="right",padx=6)
     
+    def open_lidar_viewer(self):
+        from lidar_viewer import open_station_lidar
+        open_station_lidar(self)
+
     def open_camera_preview(self):
         dialog=getattr(self,"camera_preview_dialog",None)
         if dialog and dialog.window.winfo_exists():
@@ -835,6 +840,10 @@ class App:
         self.ros_reader.start()
 
     def disconnect_ros(self):
+        lidar=getattr(self,"_lidar_viewer",None)
+        if lidar and lidar.window.winfo_exists():
+            lidar.close()
+        self._lidar_viewer=None
         dialog=getattr(self,"camera_preview_dialog",None)
         if dialog and dialog.window.winfo_exists():
             dialog.close()

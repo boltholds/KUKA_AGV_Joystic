@@ -456,3 +456,15 @@ MapStatus отличается от заполненного; шкалы про�
 При несвежих данных или разнице времени приёма свыше 5 секунд выводится
 «неизвестно». Никаких команд движения, изменения конфигурации, запуска
 картографии или переключения карты в этом окне нет.
+
+
+## LiDAR Viewer (read-only diagnostics)
+
+**Map → Лидары — просмотр…** opens the robot-relative diagnostic viewer through the authenticated ROS SSH connection. Both lidar frames are read from POSIX SHM in ros2runtime; the temporary process subscribes to raw odometry and sends up to 5 local diagnostic frames per second. It publishes no ROS messages or motion commands. Close other control, mapping and camera windows first; test with the robot stationary.
+
+- Front/rear layers, points or 5 cm hit raster, zoom, raw odometry trail and JSONL recording.
+- Freshness, frame skew and valid range filtering; schematic body and configured lidar offsets.
+- JSONL stores received frames (up to 5 Hz, not original 30 Hz), compact little-endian header + ranges + intensities encoded in base64, and raw odometry. `lidar_protocol.parse_record` decodes the data offline after adding the `KUKA_LIDAR ` prefix.
+- This is not a navigation map, collision detection, approved safety device, or replacement for KUKA SLAM. Unobserved cells are unknown. Actual SSH/GUI deployment requires a stationary robot test; atomic SHM consistency is not guaranteed by the best-effort duplicate read.
+
+Tests: `python -m unittest discover -s driver_tests -p test_lidar.py`.
