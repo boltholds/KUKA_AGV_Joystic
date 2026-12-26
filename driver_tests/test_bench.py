@@ -46,12 +46,25 @@ class BenchTests(unittest.TestCase):
             self.assertEqual((m.max_vx,m.max_wx),expected)
             self.assertEqual((m.max_acc,m.max_wx_acc,m.delay_ms),
                              (original.max_acc,original.max_wx_acc,original.delay_ms))
-        for invalid in ((0.,.02),(.031,.02),(.02,float('nan')), (.02,.04),(-.01,.02)):
+        for invalid in ((0.,.02),(1.801,.02),(.02,float('nan')), (.02,.04),(-.01,.02)):
             with self.assertRaises(ValueError):
                 message(SimpleNamespace,'forward',invalid)
         with self.assertRaises(ValueError):
             command('/test','tray_hold',(.01,.02))
         self.assertIn('0.01',command('/test','continuous',(.01,.02)))
+
+    def test_main_chassis_linear_limit(self):
+        for mode in ('continuous', 'combined_chassis'):
+            self.assertIn('1.8', command('/test', mode, (1.8, .03)))
+        for mode in ('forward', 'turn', 'held', 'tray_hold', 'lift_cycle'):
+            with self.assertRaises(ValueError):
+                command('/test', mode, (1.8, .03))
+        for direction, expected in [('forward', 1.8), ('reverse', -1.8), (None, 0.)]:
+            m=message(SimpleNamespace,direction,(1.8,.03))
+            original=message(SimpleNamespace,direction)
+            self.assertEqual((m.max_vx,m.max_wx),(expected,0.))
+            self.assertEqual((m.max_acc,m.max_wx_acc,m.delay_ms),
+                             (original.max_acc,original.max_wx_acc,original.delay_ms))
 
     def test_tray_single_frame_native_timeout_and_directions(self):
         for key,direction in (('Q',1),('E',0)):

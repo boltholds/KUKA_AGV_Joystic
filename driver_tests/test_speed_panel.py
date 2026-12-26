@@ -43,17 +43,29 @@ class SpeedPanelTests(unittest.TestCase):
         self.assertEqual(message(SimpleNamespace,"turn",self.app.real_session.speeds).max_wx,.025)
         self.app.real_verified.set.assert_called_with(False)
 
+    def test_linear_maximum_preserves_angular_limit(self):
+        update=self.methods["change_bench_speed"]
+        for mode in ("Real bench", "Real all"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                update=self.methods["change_bench_speed"]
+                self.app.control_mode.get.return_value=mode
+                update(self.app,0,"1.8")
+                update(self.app,1,"0.031")
+                self.assertEqual(self.app.real_session.speeds,(1.8,.01))
+                self.app.real_verified.set.assert_called_once_with(False)
+
     def test_no_changes_when_armed_busy_or_wrong_axis(self):
         update=self.methods["change_bench_speed"]
         for condition in ("busy","armed","tray"):
             self.app.real_session.busy=condition=="busy"
             self.app.combined_armed=condition=="armed"
             self.app.control_mode.get.return_value="Real tray" if condition=="tray" else "Real bench"
-            update(self.app,0,"0.03")
+            update(self.app,0,"1.8")
             self.assertEqual(self.app.real_session.speeds,(.01,.01))
 
     def test_reject_out_of_range(self):
-        for value in ("0","0.031","nan","inf","invalid"):
+        for value in ("0","1.801","nan","inf","invalid"):
             self.methods["change_bench_speed"](self.app,0,value)
             self.assertEqual(self.app.real_session.speeds,(.01,.01))
 

@@ -58,9 +58,11 @@ press again after READY; a new task requires the preceding task to report rest.
 No auto-start on connection. Lift requests are complete cycles; releasing the
 key or losing SSH cannot cancel an accepted lift cycle. Do not rely on the UI
 clear-input action as a hardware stop. Real bench and Real all start at
-0.01 m/s and 0.01 rad/s. The commissioning command ceilings remain
-0.03 m/s and 0.03 rad/s with unchanged acceleration and lease/zero-request
-logic. Continuous physical input checking is supported on Windows; the
+0.01 m/s and 0.01 rad/s. The continuous chassis sliders allow
+0.01–1.8 m/s (forward/reverse) and 0.01–0.03 rad/s; the separate fixed pulse
+commands remain at 0.03 m/s and 0.03 rad/s. Acceleration and lease/zero-request
+logic are unchanged. Reconfirm the selected speed against the ratings of the
+robot and test setup before preparing a session. Continuous physical input checking is supported on Windows; the
 separate Bench pulse window remains bounded. Do not operate without
 independent approved safeguards. The remote guards and transport are
 unchanged by the cockpit redesign.
@@ -70,9 +72,11 @@ unchanged by the cockpit redesign.
 On 2026-12-25 the operator reported successful travel at 1.0 m/s using a
 locally modified application. This is a reported observation, not an
 independently verified speed, stopping-distance or protective-field test.
-The local speed-limit changes are not included in the restrained-stand
-commissioning profile. Keep the planner velocity parameters distinct from
-verified limits for remote manual control.
+On 2026-12-26 the operator additionally reported that the protective fields
+were checked at the relevant speeds and worked correctly. No independent
+field-test data was supplied. The continuous chassis command range reflects
+the requested application limit, not a certified speed rating. Keep the
+planner velocity parameters distinct from verified limits for remote manual control.
 
 ## Robot-up map and draft waypoints
 

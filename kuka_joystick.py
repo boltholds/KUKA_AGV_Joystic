@@ -6,6 +6,7 @@ import time
 import tkinter as tk
 from tkinter import ttk, simpledialog, messagebox, filedialog
 from bench_desktop import BenchDialog, pad_key
+from bench_pulse import CHASSIS_SPEED_LIMITS
 from main_bench import MainBenchSession, combined_completed
 from speed_trial import SpeedTestDialog
 from main_keys import PHYSICAL_KEYS, combined_action, spin_intent, motion_key
@@ -315,7 +316,7 @@ class App:
             self.bench_speed_vars.append(var)
             self.bench_speed_text.append(label)
             tk.Label(row,text=name,bg=self.panel,fg=self.fg,width=10,anchor="w").pack(side="left")
-            slider=ttk.Scale(row,from_=.01,to=.03,variable=var,orient="horizontal",
+            slider=ttk.Scale(row,from_=.01,to=CHASSIS_SPEED_LIMITS[index],variable=var,orient="horizontal",
                              command=lambda value,i=index:self.change_bench_speed(i,value))
             slider.pack(side="left",fill="x",expand=True)
             self.bench_speed_sliders.append(slider)

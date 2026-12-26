@@ -11,12 +11,13 @@ PULSE_SECONDS = .1
 CONFIRM_SECONDS = 20
 DIRECTIONS = {'forward': (.03, 0.), 'turn': (0., .03),
               'reverse': (-.03, 0.), 'right': (0., -.03)}
-BENCH_SPEEDS = (.03, .03) # commissioning command ceilings, not rated speeds
+BENCH_SPEEDS = (.03, .03) # fixed pulse speeds, not rated speeds
+CHASSIS_SPEED_LIMITS = (1.8, .03) # continuous chassis command ceilings (m/s, rad/s)
 
 def validate_bench_speeds(speeds):
     v, w = speeds
-    if not all(math.isfinite(x) and .01 <= x <= cap for x, cap in zip((v, w), BENCH_SPEEDS)):
-        raise ValueError('Bench speeds must remain within 0.01–0.03 (m/s, rad/s)')
+    if not all(math.isfinite(x) and .01 <= x <= cap for x, cap in zip((v, w), CHASSIS_SPEED_LIMITS)):
+        raise ValueError('Chassis speeds must remain within 0.01–1.8 m/s and 0.01–0.03 rad/s')
     return v, w
 
 KEY_DIRECTIONS = {'W': 'forward', 'S': 'reverse', 'A': 'turn', 'D': 'right'}
