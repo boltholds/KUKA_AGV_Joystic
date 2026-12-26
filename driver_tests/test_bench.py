@@ -46,7 +46,7 @@ class BenchTests(unittest.TestCase):
             self.assertEqual((m.max_vx,m.max_wx),expected)
             self.assertEqual((m.max_acc,m.max_wx_acc,m.delay_ms),
                              (original.max_acc,original.max_wx_acc,original.delay_ms))
-        for invalid in ((0.,.02),(1.801,.02),(.02,float('nan')), (.02,.04),(-.01,.02)):
+        for invalid in ((0.,.02),(1.801,.02),(.02,float('nan')), (.02,1.048),(.02,0.),(.02,float('inf')),(-.01,.02)):
             with self.assertRaises(ValueError):
                 message(SimpleNamespace,'forward',invalid)
         with self.assertRaises(ValueError):
@@ -63,6 +63,19 @@ class BenchTests(unittest.TestCase):
             m=message(SimpleNamespace,direction,(1.8,.03))
             original=message(SimpleNamespace,direction)
             self.assertEqual((m.max_vx,m.max_wx),(expected,0.))
+            self.assertEqual((m.max_acc,m.max_wx_acc,m.delay_ms),
+                             (original.max_acc,original.max_wx_acc,original.delay_ms))
+
+    def test_main_chassis_angular_limit(self):
+        for mode in ('continuous', 'combined_chassis'):
+            self.assertIn('1.047', command('/test', mode, (1.8, 1.047)))
+        for mode in ('forward', 'turn', 'held', 'tray_hold', 'lift_cycle'):
+            with self.assertRaises(ValueError):
+                command('/test', mode, (.03, 1.047))
+        for direction, expected in [('turn', 1.047), ('right', -1.047), (None, 0.)]:
+            m=message(SimpleNamespace,direction,(1.8,1.047))
+            original=message(SimpleNamespace,direction)
+            self.assertEqual((m.max_vx,m.max_wx),(0.,expected))
             self.assertEqual((m.max_acc,m.max_wx_acc,m.delay_ms),
                              (original.max_acc,original.max_wx_acc,original.delay_ms))
 

@@ -59,7 +59,7 @@ No auto-start on connection. Lift requests are complete cycles; releasing the
 key or losing SSH cannot cancel an accepted lift cycle. Do not rely on the UI
 clear-input action as a hardware stop. Real bench and Real all start at
 0.01 m/s and 0.01 rad/s. The continuous chassis sliders allow
-0.01–1.8 m/s (forward/reverse) and 0.01–0.03 rad/s; the separate fixed pulse
+0.01–1.8 m/s (forward/reverse) and 0.01–1.047 rad/s; the separate fixed pulse
 commands remain at 0.03 m/s and 0.03 rad/s. Acceleration and lease/zero-request
 logic are unchanged. Reconfirm the selected speed against the ratings of the
 robot and test setup before preparing a session. Continuous physical input checking is supported on Windows; the
@@ -77,6 +77,10 @@ were checked at the relevant speeds and worked correctly. No independent
 field-test data was supplied. The continuous chassis command range reflects
 the requested application limit, not a certified speed rating. Keep the
 planner velocity parameters distinct from verified limits for remote manual control.
+The angular command ceiling of 1.047 rad/s is taken from the supplied
+motion planner XML (MaxVelocityRot); the new angular range has not been
+independently tested on hardware. The separate tray and lift controls are
+unchanged.
 
 ## Robot-up map and draft waypoints
 
