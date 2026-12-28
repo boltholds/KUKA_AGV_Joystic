@@ -12,14 +12,14 @@ from survey_se2 import plan_se2, ANGLE
 from map_view import AGV_LENGTH_M, AGV_WIDTH_M
 from survey_geometry import geometry as body_geometry
 from survey_zones import rectangle, masks, MAX_ZONES
-from survey_trajectory import segments, route_stats, arrow_samples, Playback, DockPreview, same_pose
+from survey_trajectory import segments, route_stats, arrow_samples, Playback, DockPreview, same_pose, Itinerary
 
 
 class SurveyFrontierDialog:
     def __init__(self,parent,snapshot,source=None):
         self.source=source; self.live=source is not None
         self.refresh_at=time.monotonic()+2.
-        self.zones=[]; self.drag=None
+        self.zones=[]; self.drag=None; self.itinerary=Itinerary()
         self.load_snapshot(snapshot)
         self.report=None; self.busy=False; self.playback=None; self.frame=None; self.mission=None
         self.events=queue.Queue(); self.window=tk.Toplevel(parent)
@@ -50,6 +50,8 @@ class SurveyFrontierDialog:
         self.dock_check.pack(side='left')
         self.handoff_button=ttk.Button(dockbar,text='Условно перенести к выходу',command=self.confirm_handoff,state='disabled')
         self.handoff_button.pack(side='left',padx=8)
+        self.next_button=ttk.Button(dockbar,text='Следующая цель',command=self.next_goal,state='disabled')
+        self.next_button.pack(side='left',padx=4)
         self.status=tk.StringVar(value='')
         ttk.Label(self.window,textvariable=self.status,wraplength=900,padding=8).pack(fill='x')
         self.route_info=tk.StringVar(value='')
@@ -57,7 +59,7 @@ class SurveyFrontierDialog:
         self.canvas=tk.Canvas(self.window,bg='#111e29',highlightthickness=0); self.canvas.pack(fill='both',expand=True)
         self.canvas.bind('<Configure>',lambda e:self.draw()); self.canvas.bind('<Button-1>',self.click)
         self.canvas.bind('<B1-Motion>',self.drag_move); self.canvas.bind('<ButtonRelease-1>',self.drag_end)
-        ttk.Label(self.window,text='Синий — вперёд; сиреневый — назад; оранжевый круг — разворот; зелёный — пройдено в симуляции. Стрелки показывают направление перемещения.\nНа остановленном снимке: клик — старт, перетаскивание — зона. Синяя заливка — приоритет, красная — запрет, бирюзовый — фронтиры.\nЗоны и траектория — только предпросмотр; команды роботу не отправляются.',padding=8,wraplength=950).pack(fill='x')
+        ttk.Label(self.window,text='Синий — вперёд; сиреневый — назад; оранжевый круг — разворот; зелёный — пройдено в симуляции. Стрелки показывают направление перемещения.\nНа остановленном снимке: клик — старт, перетаскивание — зона. Синяя заливка — приоритет, красная — запрет, бирюзовый — фронтиры.\nСледующая цель — из конца пройденного этапа. Смена зон или старта сбрасывает цепочку. Снимок не расширяется; команды роботу не отправляются.',padding=8,wraplength=950).pack(fill='x')
         self.poll_id=self.window.after(60,self.poll)
         self.animation_id=None; self.geometry=None
         self.compute()
@@ -93,17 +95,19 @@ class SurveyFrontierDialog:
         elif not active:
             self.live=False; self.source=None; self.select()
 
-    def compute(self):
+    def compute(self,preserve=False):
         if self.busy: return
+        if not preserve: self.itinerary=Itinerary()
         self.stop_animation(); self.busy=True; self.report=None
         self.choice.configure(values=()); self.choice.set(''); self.sim.configure(state='disabled'); self.reset_button.configure(state='disabled'); self.heading_choice.configure(state='disabled')
         self.update_zone_controls()
         self.status.set(f'Снимок {self.revision[0]} · поиск SE(2) …'); self.draw()
         model,start,yaw,zones=self.model,self.start,self.yaw,tuple(self.zones)
+        excluded=self.itinerary.excluded
         def run():
             try:
                 priority,forbidden=masks(model,zones)
-                self.events.put((plan_se2(model,start,yaw,priority=priority,forbidden=forbidden,rank_gain=True),None))
+                self.events.put((plan_se2(model,start,yaw,priority=priority,forbidden=forbidden,rank_gain=True,excluded_clusters=excluded,require_translation=bool(excluded)),None))
             except Exception as exc: self.events.put((None,str(exc)))
         threading.Thread(target=run,daemon=True).start()
 
@@ -129,12 +133,12 @@ class SurveyFrontierDialog:
         self.stop_animation()
         report=self.report; candidate=self.selected()
         if report:
-            mode='Живой предпросмотр' if self.live else ('Условный старт' if self.virtual else 'Записанная поза SLAM')
+            mode=f'Этап {len(self.itinerary.legs)+1}' if self.itinerary.legs else ('Живой предпросмотр' if self.live else ('Условный старт' if self.virtual else 'Записанная поза SLAM'))
             priority_count=sum(z.kind=='priority' for z in self.zones)
             forbidden_count=sum(z.kind=='forbidden' for z in self.zones)
             self.status.set(mode+f' · снимок {self.revision[0]} · {report.status} · фронтиров {len(report.clusters)} · тонких клеток исключено {report.thin_rejected} · целей {len(report.candidates)} · SE(2) · состояний {report.expanded} · угол старта {math.degrees(self.yaw)%360:.1f}°'+(f' · путь {candidate.length_m:.2f} м · поворотов {candidate.turns} · граница {candidate.frontier_m:.2f} м · соседних неизвестных {candidate.gain_cells}' if candidate else '')+(f' · под записанным корпусом неизвестно {len(self.body.unknown)}, занято {self.body.occupied}' if self.body else '')+f' · зоны: приоритет {priority_count}, запрет {forbidden_count}'+(' · приоритетных целей пока нет' if priority_count and not any(c.priority for c in report.candidates) else ''))
         self.reset_button.configure(state='disabled' if self.live or self.busy or self.invalid else 'normal')
-        self.heading_choice.configure(state='readonly' if self.virtual and not self.live and not self.busy and not self.invalid else 'disabled')
+        self.heading_choice.configure(state='readonly' if self.virtual and not self.itinerary.legs and not self.live and not self.busy and not self.invalid else 'disabled')
         self.sim.configure(state='normal' if not self.live and not self.invalid and candidate and len(candidate.path)>1 else 'disabled')
         self.update_zone_controls(); self.draw()
 
@@ -147,7 +151,7 @@ class SurveyFrontierDialog:
 
     def update_zone_controls(self):
         ok=self.editable()
-        self.dock_check.configure(state='normal' if ok and self.recorded_start is not None else 'disabled')
+        self.dock_check.configure(state='normal' if ok and not self.itinerary.legs and self.recorded_start is not None else 'disabled')
         for b in self.zone_controls: b.configure(state='normal' if ok else 'disabled')
         for b in (self.undo_zone,self.clear_zones):
             b.configure(state='normal' if ok and self.zones else 'disabled')
@@ -210,14 +214,33 @@ class SurveyFrontierDialog:
                                      outline=color,width=2,dash=(4,3),tags='zone-draft')
 
     def change_heading(self):
-        if self.virtual and not self.live and not self.busy and not self.invalid:
+        if self.virtual and not self.itinerary.legs and not self.live and not self.busy and not self.invalid:
             self.yaw=self.heading_choice.current()*ANGLE; self.compute()
 
     def dock_enabled(self):
-        return self.dock_mode.get() and not self.live and not self.invalid and self.recorded_start is not None
+        return self.dock_mode.get() and not self.itinerary.legs and not self.live and not self.invalid and self.recorded_start is not None
 
     def dock_gap(self,poses):
         return self.dock_enabled() and not same_pose((*self.recorded_start,self.recorded_yaw),poses[0])
+
+    def draw_history(self,screen):
+        for i,leg in enumerate(self.itinerary.legs,1):
+            points=[screen(p) for p in leg.poses]
+            if len(points)>1:
+                self.canvas.create_line(*[v for p in points for v in p],fill='#169877',width=4,joinstyle='round')
+            x,y=points[-1]
+            self.canvas.create_oval(x-5,y-5,x+5,y+5,fill='#169877',outline='white')
+            self.map_label((x,y),str(i),'#66ebc2',1)
+        if self.itinerary.dock_gap and self.recorded_start is not None:
+            a=screen(self.recorded_start); b=screen(self.itinerary.legs[0].poses[0])
+            self.canvas.create_line(*a,*b,fill='#f2ad50',width=2,dash=(5,6))
+            self.map_label(a,'ЗАРЯДКА (УСЛ.)','#f2ad50',1)
+            self.map_label(b,'ВЫХОД (УСЛ.)','#f2ad50',-1)
+
+    def history_info(self):
+        if not self.itinerary.legs: return ''
+        f,b,t=self.itinerary.totals(self.model.resolution)
+        return f' · сохранено этапов {len(self.itinerary.legs)} · суммарно {f+b:.2f} м, {t:.0f}° · карта неизменна, новых наблюдений 0'+(' · распарковка не рассчитана' if self.itinerary.dock_gap else '')
 
     def draw(self):
         w,h=self.canvas.winfo_width(),self.canvas.winfo_height()
@@ -260,13 +283,15 @@ class SurveyFrontierDialog:
         self.canvas.delete('all'); self.canvas.create_image(l,t,anchor='nw',image=self.photo)
         def screen(p):
             x,y=xy(p); return l+x,t+y
+        self.draw_history(screen)
         if candidate and candidate.poses:
             self.draw_trajectory(candidate,screen,rw,rh)
         elif self.start is not None:
             self.map_label(screen(self.start),'СТАРТ','#35d9bd',-1)
-            self.route_info.set('Зарядка: нет маршрута с записанной позы. Выберите условный выход в наблюдавшейся свободной области.' if self.dock_enabled() else 'Нет выбранной траектории')
+            self.route_info.set('Зарядка: нет маршрута с записанной позы. Выберите условный выход в наблюдавшейся свободной области.' if self.dock_enabled() else ('Нет следующих достижимых целей на снимке' if self.itinerary.legs else 'Нет выбранной траектории'))
         else:
             self.route_info.set('')
+        self.route_info.set(self.route_info.get()+self.history_info())
         self.draw_draft()
 
     def map_label(self,point,label,color,side=1):
@@ -315,12 +340,12 @@ class SurveyFrontierDialog:
         start,goal=screen(poses[0]),screen(poses[-1])
         for (x,y),color in ((start,'#35d9bd'),(goal,'#ffd055')):
             canvas.create_oval(x-6,y-6,x+6,y+6,outline='#14212e',fill=color,width=2)
-        start_label='ВЫХОД (УСЛ.)' if gap else ('ЗАРЯДКА (УСЛ.)' if self.dock_enabled() else ('СТАРТ (УСЛ.)' if self.virtual else 'СТАРТ SLAM'))
+        start_label='ВЫХОД (УСЛ.)' if gap else ('ЗАРЯДКА (УСЛ.)' if self.dock_enabled() else ('СТАРТ ЭТАПА' if self.itinerary.legs else ('СТАРТ (УСЛ.)' if self.virtual else 'СТАРТ SLAM')))
         self.map_label(start,start_label,'#35d9bd',-1)
         self.map_label(goal,'ЦЕЛЬ','#ffd055',1)
         if gap:
             self.map_label(screen(self.recorded_start),'ЗАРЯДКА (УСЛ.)','#f2ad50',1)
-        elif self.virtual and not self.dock_enabled() and self.recorded_start is not None and math.dist(screen(self.recorded_start),start)>20:
+        elif self.virtual and not self.itinerary.legs and not self.dock_enabled() and self.recorded_start is not None and math.dist(screen(self.recorded_start),start)>20:
             self.map_label(screen(self.recorded_start),'ПОЗА ЗАПИСИ','#f2ad50',1)
         forward,reverse,angle=route_stats(parts,self.model.resolution)
         suffix=''
@@ -391,12 +416,27 @@ class SurveyFrontierDialog:
             self.animation_id=self.window.after(40,self.advance)
         else:
             self.stop_sim.configure(state='disabled')
+            self.next_button.configure(state='normal')
+
+    def next_goal(self):
+        if not self.editable() or not self.frame or not self.frame.finished: return
+        candidate=self.selected()
+        if candidate is None: return
+        try:
+            self.itinerary.append(candidate,self.frame,dock_gap=self.dock_gap(candidate.poses))
+        except ValueError as exc:
+            self.status.set(str(exc)); return
+        self.start=self.itinerary.pose[:2]; self.yaw=self.itinerary.pose[2]
+        self.virtual=True
+        self.heading_choice.current(round(self.yaw/ANGLE)%8)
+        self.compute(preserve=True)
 
     def stop_animation(self):
         if self.animation_id is not None:
             self.window.after_cancel(self.animation_id); self.animation_id=None
         self.playback=None; self.frame=None; self.mission=None
         self.handoff_button.configure(state='disabled')
+        self.next_button.configure(state='disabled')
         self.stop_sim.configure(state='disabled')
 
     def cancel_playback(self):

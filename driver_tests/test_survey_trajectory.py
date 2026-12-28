@@ -89,7 +89,9 @@ class PreviewIntegrationTests(unittest.TestCase):
         d.start=(4,9); d.yaw=math.pi/2
         d.selected=lambda:SimpleNamespace(poses=((4,9,math.pi/2),(4,8,math.pi/2)))
         d.model=SimpleNamespace(resolution=.05)
-        d.animation_id=None; d.stop_sim=Mock(); d.window=Mock(); d.handoff_button=Mock()
+        d.animation_id=None; d.stop_sim=Mock(); d.window=Mock(); d.handoff_button=Mock(); d.next_button=Mock()
+        from survey_trajectory import Itinerary
+        d.itinerary=Itinerary()
         d.dock_mode=Mock(); d.dock_mode.get.return_value=False
         d.draw=Mock(); d.status=Mock()
         d.animate()
@@ -134,7 +136,9 @@ class PreviewIntegrationTests(unittest.TestCase):
         d.recorded_start=(2,9); d.recorded_yaw=.2
         d.selected=lambda:SimpleNamespace(poses=((10,9,0.),(11,9,0.)))
         d.model=SimpleNamespace(resolution=.05)
-        d.animation_id=None; d.stop_sim=Mock(); d.window=Mock(); d.handoff_button=Mock()
+        d.animation_id=None; d.stop_sim=Mock(); d.window=Mock(); d.handoff_button=Mock(); d.next_button=Mock()
+        from survey_trajectory import Itinerary
+        d.itinerary=Itinerary()
         d.dock_mode=Mock(); d.dock_mode.get.return_value=True
         d.draw=Mock(); d.status=Mock()
         d.animate()
@@ -149,3 +153,54 @@ class PreviewIntegrationTests(unittest.TestCase):
         self.assertIsNone(d.mission)
         d.confirm_handoff()
         d.window.after.assert_called_once()
+
+    def test_itinerary_replans_from_arrival_and_preserves_raster(self):
+        from survey_cycle import SurveyCycle
+        from survey_se2 import plan_se2
+        from survey_trajectory import Itinerary, Playback
+        cycle=SurveyCycle()
+        model=cycle.raster(); initial=model.pixels
+        route=plan_se2(model,cycle.pose[:2],cycle.pose[2],rank_gain=True).candidates[0]
+        chain=Itinerary()
+        p=Playback(route.poses,model.resolution)
+        with self.assertRaises(ValueError): chain.append(route,p.at(0))
+        chain.append(route,p.at(p.duration),dock_gap=True)
+        self.assertTrue(chain.dock_gap)
+        self.assertEqual(chain.pose,route.poses[-1])
+        following=plan_se2(model,chain.pose[:2],chain.pose[2],
+                           excluded_clusters=chain.excluded,require_translation=True,rank_gain=True)
+        self.assertTrue(following.candidates)
+        for c in following.candidates:
+            self.assertNotEqual(c.cluster,route.cluster)
+            self.assertEqual(c.poses[0],chain.pose)
+        c=following.candidates[0]
+        p2=Playback(c.poses,model.resolution)
+        chain.append(c,p2.at(p2.duration))
+        self.assertEqual(len(chain.legs),2)
+        f,b,_=chain.totals(model.resolution)
+        self.assertAlmostEqual(f+b,route.length_m+c.length_m)
+        self.assertEqual(model.pixels,initial)
+        self.assertEqual(cycle.pose,cycle.trace[0])
+        with self.assertRaises(ValueError): chain.append(c,p2.at(p2.duration))
+
+    def test_dialog_next_goal_requires_finished_and_uses_arrival(self):
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        from survey_frontier_panel import SurveyFrontierDialog
+        from survey_trajectory import Itinerary, Playback
+        d=SurveyFrontierDialog.__new__(SurveyFrontierDialog)
+        d.busy=d.live=d.invalid=False
+        d.itinerary=Itinerary()
+        d.dock_mode=Mock(); d.dock_mode.get.return_value=False
+        d.heading_choice=Mock(); d.compute=Mock()
+        route=SimpleNamespace(cluster=3,poses=((2,3,0.),(3,3,0.),(3,3,math.pi/4)))
+        d.selected=lambda:route
+        p=Playback(route.poses,.05)
+        d.frame=p.at(0)
+        d.next_goal()
+        d.compute.assert_not_called()
+        d.frame=p.at(p.duration)
+        d.next_goal()
+        self.assertEqual((d.start,d.yaw),((3,3),math.pi/4))
+        self.assertEqual(d.itinerary.excluded,{3})
+        d.compute.assert_called_once_with(preserve=True)

@@ -123,3 +123,32 @@ class DockPreview:
             raise ValueError('Нет ожидающего условного перехода')
         self.waiting=False
         return self.at(0)
+
+
+class Itinerary:
+    """Completed virtual legs on one immutable raster and zone configuration."""
+    def __init__(self):
+        self.legs=[]
+        self.dock_gap=False
+
+    @property
+    def excluded(self):
+        return frozenset(c.cluster for c in self.legs)
+
+    @property
+    def pose(self):
+        return self.legs[-1].poses[-1] if self.legs else None
+
+    def append(self,candidate,frame,*,dock_gap=False):
+        if (not candidate.poses or frame is None or not frame.finished
+                or not same_pose(frame.pose,candidate.poses[-1])
+                or candidate.cluster in self.excluded
+                or (self.pose is not None and not same_pose(self.pose,candidate.poses[0]))):
+            raise ValueError('Этап не завершён или не соединён с предыдущим')
+        if not self.legs:
+            self.dock_gap=bool(dock_gap)
+        self.legs.append(candidate)
+
+    def totals(self,resolution):
+        return tuple(sum(values) for values in zip((0.,0.,0.),*
+                     (route_stats(segments(c.poses),resolution) for c in self.legs)))
