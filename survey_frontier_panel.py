@@ -12,6 +12,7 @@ from survey_se2 import plan_se2, ANGLE
 from map_view import AGV_LENGTH_M, AGV_WIDTH_M
 from survey_geometry import geometry as body_geometry
 from survey_zones import rectangle, masks, MAX_ZONES
+from survey_trajectory import segments, route_stats, arrow_samples, Playback
 
 
 class SurveyFrontierDialog:
@@ -20,7 +21,7 @@ class SurveyFrontierDialog:
         self.refresh_at=time.monotonic()+2.
         self.zones=[]; self.drag=None
         self.load_snapshot(snapshot)
-        self.report=None; self.busy=False; self.step=None
+        self.report=None; self.busy=False; self.playback=None; self.frame=None
         self.events=queue.Queue(); self.window=tk.Toplevel(parent)
         self.window.title('SLAM — SE(2): границы и симуляция')
         self.window.geometry('1000x720'); self.window.minsize(620,450)
@@ -34,6 +35,7 @@ class SurveyFrontierDialog:
         self.heading_choice.pack(side='left',padx=4); self.heading_choice.current(0)
         self.heading_choice.bind('<<ComboboxSelected>>',lambda e:self.change_heading())
         self.sim=ttk.Button(bar,text='Симуляция маршрута',command=self.animate,state='disabled'); self.sim.pack(side='left')
+        self.stop_sim=ttk.Button(bar,text='Стоп',command=self.cancel_playback,state='disabled'); self.stop_sim.pack(side='left',padx=4)
         zonebar=ttk.Frame(self.window,padding=(8,0,8,2)); zonebar.pack(fill='x')
         self.mode=tk.StringVar(value='start')
         self.zone_controls=[]
@@ -44,10 +46,12 @@ class SurveyFrontierDialog:
         self.clear_zones=ttk.Button(zonebar,text='Очистить зоны',command=self.remove_all_zones); self.clear_zones.pack(side='left')
         self.status=tk.StringVar(value='')
         ttk.Label(self.window,textvariable=self.status,wraplength=900,padding=8).pack(fill='x')
+        self.route_info=tk.StringVar(value='')
+        ttk.Label(self.window,textvariable=self.route_info,padding=(8,0,8,4)).pack(fill='x')
         self.canvas=tk.Canvas(self.window,bg='#111e29',highlightthickness=0); self.canvas.pack(fill='both',expand=True)
         self.canvas.bind('<Configure>',lambda e:self.draw()); self.canvas.bind('<Button-1>',self.click)
         self.canvas.bind('<B1-Motion>',self.drag_move); self.canvas.bind('<ButtonRelease-1>',self.drag_end)
-        ttk.Label(self.window,text='Бирюзовый — фронтиры; синий — путь; жёлтый — цель; оранжевый — корпус; фиолетовый — неизвестные клетки под корпусом.\nНа остановленном снимке: клик — старт, перетаскивание — зона. Синяя заливка — приоритет, красная — запрет.\nЗоны ограничивают только черновой план; сканы не стираются, пути не отправляются роботу.',padding=8).pack(fill='x')
+        ttk.Label(self.window,text='Синий — вперёд; сиреневый — назад; оранжевый круг — разворот; зелёный — пройдено в симуляции. Стрелки показывают направление перемещения.\nНа остановленном снимке: клик — старт, перетаскивание — зона. Синяя заливка — приоритет, красная — запрет, бирюзовый — фронтиры.\nЗоны и траектория — только предпросмотр; команды роботу не отправляются.',padding=8,wraplength=950).pack(fill='x')
         self.poll_id=self.window.after(60,self.poll)
         self.animation_id=None; self.geometry=None
         self.compute()
@@ -226,13 +230,6 @@ class SurveyFrontierDialog:
         candidate=self.selected()
         if self.report:
             for c in self.report.candidates: dot(c.goal,'#a4a9cf',3)
-        if candidate:
-            if len(candidate.path)>1: d.line([xy(p) for p in candidate.path],fill='#3686ee',width=3)
-            dot(candidate.goal,'#ffd055',5)
-            if candidate.poses:
-                self.draw_pose(d,xy,candidate.poses[-1],rw,rh,'#ffd055')
-                if self.step is not None:
-                    self.draw_pose(d,xy,candidate.poses[self.step],rw,rh,'#fa774f')
         if self.body:
             def edge(p): return (p[0]*rw/self.model.width,p[1]*rh/self.model.height)
             corners=[edge(p) for p in self.body.corners]
@@ -243,8 +240,81 @@ class SurveyFrontierDialog:
         if self.start is not None:
             dot(self.start,'#35d9bd',4)
             if self.virtual: self.draw_pose(d,xy,(*self.start,self.yaw),rw,rh,'#35d9bd')
+        if candidate and candidate.poses:
+            self.draw_pose(d,xy,candidate.poses[-1],rw,rh,'#ffd055')
+            dot(candidate.goal,'#ffd055',5)
         self.photo=ImageTk.PhotoImage(im,master=self.window); self.geometry=l,t,rw,rh
-        self.canvas.delete('all'); self.canvas.create_image(l,t,anchor='nw',image=self.photo); self.draw_draft()
+        self.canvas.delete('all'); self.canvas.create_image(l,t,anchor='nw',image=self.photo)
+        def screen(p):
+            x,y=xy(p); return l+x,t+y
+        if candidate and candidate.poses:
+            self.draw_trajectory(candidate,screen,rw,rh)
+        elif self.start is not None:
+            self.map_label(screen(self.start),'СТАРТ','#35d9bd',-1)
+            self.route_info.set('Нет выбранной траектории')
+        else:
+            self.route_info.set('')
+        self.draw_draft()
+
+    def map_label(self,point,label,color,side=1):
+        x,y=point
+        anchor='sw' if side<0 else 'nw'
+        px=max(4,min(self.canvas.winfo_width()-100,x+9))
+        py=max(22,min(self.canvas.winfo_height()-22,y+side*12))
+        item=self.canvas.create_text(px,py,text=label,anchor=anchor,fill=color,font=('Segoe UI',10,'bold'))
+        box=self.canvas.bbox(item)
+        if box:
+            a,b,c,d=box
+            bg=self.canvas.create_rectangle(a-3,b-2,c+3,d+2,fill='#14212e',outline='')
+            self.canvas.tag_lower(bg,item)
+
+    def draw_trajectory(self,candidate,screen,rw,rh):
+        poses=candidate.poses; canvas=self.canvas
+        parts=segments(poses)
+        palette={'forward':'#1675e8','reverse':'#a44ae7'}
+        # Display exactly the existing path, not a smoothed/shortcut route.
+        for part in parts:
+            if part.kind not in palette: continue
+            pts=[screen(p) for p in poses[part.first:part.last+1]]
+            coords=[v for p in pts for v in p]
+            canvas.create_line(*coords,fill='#132433',width=8,capstyle='round',joinstyle='round')
+            canvas.create_line(*coords,fill=palette[part.kind],width=5,capstyle='round',joinstyle='round')
+        if self.frame is not None:
+            pts=[screen(p) for p in poses[:self.frame.segment+1]]+[screen(self.frame.pose)]
+            if len(pts)>1:
+                canvas.create_line(*[v for p in pts for v in p],fill='#169877',width=3,capstyle='round')
+        for part in parts:
+            if part.kind in palette:
+                pts=[screen(p) for p in poses[part.first:part.last+1]]
+                for x,y,ux,uy in arrow_samples(pts):
+                    canvas.create_polygon(x+5*ux,y+5*uy,x-6*ux-5*uy,y-6*uy+5*ux,
+                                          x-6*ux+5*uy,y-6*uy-5*ux,fill='white',outline='#14212e')
+            else:
+                x,y=screen(poses[part.first])
+                canvas.create_oval(x-8,y-8,x+8,y+8,outline='#14212e',width=5)
+                canvas.create_oval(x-8,y-8,x+8,y+8,outline='#ffae48',width=3)
+                self.map_label((x,y),('↺' if part.kind=='left' else '↻')+f' {abs(math.degrees(part.angle_rad)):.0f}°','#ffae48',-1)
+        start,goal=screen(poses[0]),screen(poses[-1])
+        for (x,y),color in ((start,'#35d9bd'),(goal,'#ffd055')):
+            canvas.create_oval(x-6,y-6,x+6,y+6,outline='#14212e',fill=color,width=2)
+        self.map_label(start,'СТАРТ (УСЛ.)' if self.virtual else 'СТАРТ SLAM','#35d9bd',-1)
+        self.map_label(goal,'ЦЕЛЬ','#ffd055',1)
+        if self.virtual and self.recorded_start is not None and math.dist(screen(self.recorded_start),start)>20:
+            self.map_label(screen(self.recorded_start),'ПОЗА ЗАПИСИ','#f2ad50',1)
+        forward,reverse,angle=route_stats(parts,self.model.resolution)
+        suffix=''
+        if self.frame is not None:
+            x,y,yaw=self.frame.pose; cx,cy=screen(self.frame.pose)
+            sx=rw/self.model.width/self.model.resolution; sy=rh/self.model.height/self.model.resolution
+            co,si=math.cos(yaw),math.sin(yaw)
+            def p(u,v): return (cx+(u*co-v*si)*sx,cy-(u*si+v*co)*sy)
+            a,b=AGV_LENGTH_M/2,AGV_WIDTH_M/2
+            corners=[p(u,v) for u,v in ((a,b),(a,-b),(-a,-b),(-a,b))]
+            canvas.create_polygon(*[v for pt in corners for v in pt],fill='#223a49',outline='#52e5b3',width=2)
+            canvas.create_line(cx,cy,*p(a,0),fill='#52e5b3',width=3,arrow='last')
+            suffix=f' · Воспроизведение {self.frame.progress*100:.0f}% · угол {math.degrees(yaw)%360:.1f}°'
+            if self.frame.finished: suffix+=' · цель достигнута в симуляции'
+        self.route_info.set(f'Вперёд {forward:.2f} м · назад {reverse:.2f} м · суммарный разворот {angle:.0f}°'+suffix)
 
     def draw_pose(self,d,xy,pose,rw,rh,color):
         x,y,yaw=pose; cx,cy=xy((x,y)); c,s=math.cos(yaw),math.sin(yaw)
@@ -258,22 +328,36 @@ class SurveyFrontierDialog:
 
     def animate(self):
         c=self.selected()
-        if not c or self.busy or self.live: return
-        self.stop_animation(); self.step=0; self.advance()
+        if not c or not c.poses or self.busy or self.live or self.invalid: return
+        a=c.poses[0]
+        if a[:2]!=self.start or abs((a[2]-self.yaw+math.pi)%math.tau-math.pi)>1e-8:
+            self.status.set('Траектория не соответствует выбранному старту; пересчитайте маршрут.'); return
+        self.stop_animation()
+        self.playback=Playback(c.poses,self.model.resolution)
+        self.frame=self.playback.at(0)
+        self.stop_sim.configure(state='normal')
+        self.draw()
+        self.play_started=time.monotonic()
+        self.animation_id=self.window.after(40,self.advance)
 
     def advance(self):
         self.animation_id=None
-        c=self.selected()
-        if not c or self.step is None: return
+        if self.playback is None: return
+        self.frame=self.playback.at(time.monotonic()-self.play_started)
         self.draw()
-        if self.step<len(c.path)-1:
-            self.step=min(len(c.path)-1,self.step+1)
-            self.animation_id=self.window.after(60,self.advance)
+        if not self.frame.finished:
+            self.animation_id=self.window.after(40,self.advance)
+        else:
+            self.stop_sim.configure(state='disabled')
 
     def stop_animation(self):
         if self.animation_id is not None:
             self.window.after_cancel(self.animation_id); self.animation_id=None
-        self.step=None
+        self.playback=None; self.frame=None
+        self.stop_sim.configure(state='disabled')
+
+    def cancel_playback(self):
+        self.stop_animation(); self.draw()
 
     def close(self):
         self.stop_animation(); self.window.after_cancel(self.poll_id)
