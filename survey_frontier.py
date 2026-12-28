@@ -20,6 +20,8 @@ class Candidate:
     path: tuple
     length_m: float
     frontier_m: float
+    poses: tuple=()  # (pixel x, pixel y, world yaw in radians)
+    turns: int=0
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,8 @@ class Report:
     status: str
     reachable_cells: int=0
     thin_rejected: int=0
+    planner: str="A*"
+    expanded: int=0
 
 
 def frozen_raster(snapshot):
@@ -73,7 +77,7 @@ def supported_boundary(free,adjacent,res):
     return supported,int(raw.sum()-supported.sum())
 
 
-def plan(model,start):
+def frontier_data(model):
     validate_raster(model)
     w,h,res=model.width,model.height,model.resolution
     pixels=np.frombuffer(model.pixels,dtype=np.uint8).reshape(h,w)
@@ -100,22 +104,36 @@ def plan(model,start):
         if len(group)>=minimum:
             idx=len(clusters); labels[group]=idx; clusters.append(tuple((k%w,k//w) for k in group))
     clusters=tuple(clusters)
-    mask,radius=footprint_mask(model,np.ones_like(free),np.zeros_like(free))
-    def result(status,candidates=(),reachable=0): return Report(clusters,tuple(candidates),radius,status,reachable,thin_rejected)
-    if not clusters: return result('Нет достоверных границ исследования')
-    if not inside(start,w,h) or not mask[start[1],start[0]]:
-        return result('Старт не помещается в наблюдавшееся свободным пространство')
+    return free,labels,clusters,thin_rejected
+
+
+def frontier_distance(free,labels,horizon):
+    h,w=free.shape
+    queue=deque()
     # Multi-source distance to nearest frontier, measured only through observed free cells.
     distance=np.full(w*h,-1,dtype=np.int32); owner=np.full(w*h,-1,dtype=np.int32)
     for i in np.flatnonzero(labels>=0):
         i=int(i); distance[i]=0; owner[i]=labels[i]; queue.append(i)
-    free=free.ravel(); horizon=2*radius+math.ceil(.5/res)
+    free=free.ravel()
     while queue:
         i=queue.popleft()
         if distance[i]>=horizon: continue
         for j in neighbors(i,w,h):
             if free[j] and distance[j]<0:
                 distance[j]=distance[i]+1; owner[j]=owner[i]; queue.append(j)
+    return distance,owner
+
+
+def plan(model,start):
+    w,h,res=model.width,model.height,model.resolution
+    free,labels,clusters,thin_rejected=frontier_data(model)
+    mask,radius=footprint_mask(model,np.ones_like(free),np.zeros_like(free))
+    def result(status,candidates=(),reachable=0): return Report(clusters,tuple(candidates),radius,status,reachable,thin_rejected)
+    if not clusters: return result('Нет достоверных границ исследования')
+    if not inside(start,w,h) or not mask[start[1],start[0]]:
+        return result('Старт не помещается в наблюдавшееся свободным пространство')
+    distance,owner=frontier_distance(free,labels,2*radius+math.ceil(.5/res))
+    queue=deque()
     # Reachability traversal; one candidate per cluster, closest to boundary then shortest trip.
     allowed=mask.ravel(); src=start[1]*w+start[0]; travel=np.full(w*h,-1,dtype=np.int32)
     travel[src]=0; queue.append(src); best={}; reached=0
