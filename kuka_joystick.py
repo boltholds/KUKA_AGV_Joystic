@@ -717,14 +717,19 @@ class App:
     def open_survey_frontiers(self):
         if self.survey is None or self.real_session.busy or self.combined_armed:
             messagebox.showinfo("SLAM","Нужна запись картографии и завершённая сессия управления.",parent=self.root); return
-        if not self.survey.stop_event.is_set() or self.survey.worker.is_alive():
-            messagebox.showinfo("SLAM","Остановите запись и дождитесь обработки графа.",parent=self.root); return
-        snapshot=self.survey.snapshot()
+        existing=getattr(self,"survey_frontier_dialog",None)
+        if existing and existing.window.winfo_exists():
+            existing.window.lift(); return
+        survey=self.survey
+        snapshot=survey.snapshot()
         if not snapshot.get("occupancy"):
             messagebox.showinfo("SLAM","Нет SLAM-растра.",parent=self.root); return
         from survey_frontier_panel import SurveyFrontierDialog
         try:
-            SurveyFrontierDialog(self.root,snapshot)
+            def source():
+                if self.survey is not survey: return None,False
+                return survey.snapshot(),not survey.stop_event.is_set() or survey.worker.is_alive()
+            self.survey_frontier_dialog=SurveyFrontierDialog(self.root,snapshot,source if not survey.stop_event.is_set() or survey.worker.is_alive() else None)
         except ValueError as exc:
             messagebox.showerror("SLAM",str(exc),parent=self.root)
 

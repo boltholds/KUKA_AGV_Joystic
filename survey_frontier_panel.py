@@ -1,16 +1,20 @@
 """Frozen-map exploration preview; simulation is only a moving pixel marker."""
 import queue
 import threading
+import time
+import numpy as np
 import tkinter as tk
 from tkinter import ttk
 from PIL import Image, ImageDraw, ImageTk
 from survey_frontier import frozen_raster, plan
+from survey_geometry import geometry as body_geometry
 
 
 class SurveyFrontierDialog:
-    def __init__(self,parent,snapshot):
-        self.model,self.origin,self.recorded_start=frozen_raster(snapshot)
-        self.start=self.recorded_start; self.virtual=False
+    def __init__(self,parent,snapshot,source=None):
+        self.source=source; self.live=source is not None
+        self.refresh_at=time.monotonic()+2.
+        self.load_snapshot(snapshot)
         self.report=None; self.busy=False; self.step=None
         self.events=queue.Queue(); self.window=tk.Toplevel(parent)
         self.window.title('SLAM — границы исследования и симуляция')
@@ -26,17 +30,45 @@ class SurveyFrontierDialog:
         ttk.Label(self.window,textvariable=self.status,wraplength=900,padding=8).pack(fill='x')
         self.canvas=tk.Canvas(self.window,bg='#111e29',highlightthickness=0); self.canvas.pack(fill='both',expand=True)
         self.canvas.bind('<Configure>',lambda e:self.draw()); self.canvas.bind('<Button-1>',self.click)
-        ttk.Label(self.window,text='Бирюзовый — фронтиры; синий — черновой путь; жёлтый — выбранная цель. Клик по карте — условный старт.\nСнимок неизменен: симуляция не получает новых сканов и не отправляет команд роботу.',padding=8).pack(fill='x')
-        self.base=Image.frombytes('L',(self.model.width,self.model.height),self.model.pixels).convert('RGB')
-        self.window.grab_set(); self.poll_id=self.window.after(60,self.poll)
+        ttk.Label(self.window,text='Бирюзовый — фронтиры; синий — черновой путь; жёлтый — цель; оранжевый — корпус; фиолетовый — неизвестные клетки под корпусом.\nТолько предпросмотр. Клик по остановленной карте — условный старт, ни один путь не отправляется роботу.',padding=8).pack(fill='x')
+        self.poll_id=self.window.after(60,self.poll)
         self.animation_id=None; self.geometry=None
         self.compute()
+
+    def load_snapshot(self,snapshot):
+        model,origin,start=frozen_raster(snapshot)
+        trail=snapshot.get('slam_trail',())
+        body=body_geometry(np.frombuffer(model.pixels,dtype=np.uint8).reshape(model.height,model.width),origin,model.resolution,trail[-1] if trail else None)
+        self.model,self.origin,self.recorded_start=model,origin,start
+        self.body=body; self.start=start; self.virtual=False; self.invalid=False
+        self.revision=(snapshot.get('slam_accepted',0),bool(snapshot.get('loop_closure')))
+        self.base=Image.frombytes('L',(model.width,model.height),model.pixels).convert('RGB')
+
+    def refresh_live(self):
+        if not self.live or self.busy or time.monotonic()<self.refresh_at: return
+        self.refresh_at=time.monotonic()+2.
+        snapshot,active=self.source()
+        if snapshot is None:
+            self.live=False; self.source=None; self.select(); return
+        rev=(snapshot.get('slam_accepted',0),bool(snapshot.get('loop_closure')))
+        if rev!=self.revision:
+            try: self.load_snapshot(snapshot)
+            except ValueError as exc:
+                self.report=None; self.invalid=True
+                self.choice.configure(values=()); self.choice.set(''); self.sim.configure(state='disabled'); self.reset_button.configure(state='disabled')
+                self.status.set(f'Последний снимок {self.revision[0]} устарел: '+str(exc)); self.draw()
+                if not active: self.live=False; self.source=None
+                return
+            if not active: self.live=False; self.source=None
+            self.compute()
+        elif not active:
+            self.live=False; self.source=None; self.select()
 
     def compute(self):
         if self.busy: return
         self.stop_animation(); self.busy=True; self.report=None
         self.choice.configure(values=()); self.choice.set(''); self.sim.configure(state='disabled'); self.reset_button.configure(state='disabled')
-        self.status.set('Поиск фронтиров и маршрутов…'); self.draw()
+        self.status.set(f'Снимок {self.revision[0]} · поиск фронтиров и маршрутов…'); self.draw()
         model,start=self.model,self.start
         def run():
             try: self.events.put((plan(model,start),None))
@@ -47,13 +79,14 @@ class SurveyFrontierDialog:
         try: report,error=self.events.get_nowait()
         except queue.Empty: pass
         else:
-            self.busy=False; self.reset_button.configure(state='normal'); self.report=report
+            self.busy=False; self.reset_button.configure(state='disabled' if self.live else 'normal'); self.report=report
             if error: self.status.set('Ошибка: '+error)
             elif report:
                 self.choice.configure(values=[f'Цель {i+1} · {c.length_m:.2f} м · граница {c.frontier_m:.2f} м' for i,c in enumerate(report.candidates)])
                 if report.candidates: self.choice.current(0)
                 self.select()
             self.draw()
+        self.refresh_live()
         self.poll_id=self.window.after(60,self.poll)
 
     def selected(self):
@@ -64,16 +97,18 @@ class SurveyFrontierDialog:
         self.stop_animation()
         report=self.report; candidate=self.selected()
         if report:
-            self.status.set(('Условный старт' if self.virtual else 'Записанная поза SLAM')+f' · {report.status} · фронтиров {len(report.clusters)} · целей {len(report.candidates)} · геометрический радиус {report.radius_cells*self.model.resolution:.2f} м'+(f' · путь {candidate.length_m:.2f} м' if candidate else ''))
-        self.sim.configure(state='normal' if candidate and len(candidate.path)>1 else 'disabled')
+            mode='Живой предпросмотр' if self.live else ('Условный старт' if self.virtual else 'Записанная поза SLAM')
+            self.status.set(mode+f' · снимок {self.revision[0]} · {report.status} · фронтиров {len(report.clusters)} · тонких клеток исключено {report.thin_rejected} · целей {len(report.candidates)} · геометрический радиус {report.radius_cells*self.model.resolution:.2f} м'+(f' · путь {candidate.length_m:.2f} м' if candidate else '')+(f' · под корпусом неизвестно {len(self.body.unknown)}, занято {self.body.occupied}' if self.body else ''))
+        self.reset_button.configure(state='disabled' if self.live or self.busy else 'normal')
+        self.sim.configure(state='normal' if not self.live and candidate and len(candidate.path)>1 else 'disabled')
         self.draw()
 
     def reset(self):
-        if not self.busy:
+        if not self.busy and not self.live and not self.invalid:
             self.virtual=False; self.start=self.recorded_start; self.compute()
 
     def click(self,event):
-        if self.busy or self.geometry is None: return
+        if self.busy or self.live or self.invalid or self.geometry is None: return
         left,top,w,h=self.geometry
         if left<=event.x<left+w and top<=event.y<top+h:
             self.start=(int((event.x-left)*self.model.width/w),int((event.y-top)*self.model.height/h))
@@ -83,6 +118,7 @@ class SurveyFrontierDialog:
         w,h=self.canvas.winfo_width(),self.canvas.winfo_height()
         if w<10 or h<10: return
         im=self.base.copy(); d=ImageDraw.Draw(im)
+        if self.body and self.body.unknown: d.point(self.body.unknown,fill='#aa789c')
         if self.report:
             for group in self.report.clusters: d.point(group,fill='#22c9aa')
         factor=min((w-10)/im.width,(h-10)/im.height)
@@ -98,13 +134,20 @@ class SurveyFrontierDialog:
             if len(candidate.path)>1: d.line([xy(p) for p in candidate.path],fill='#3686ee',width=3)
             dot(candidate.goal,'#ffd055',5)
             if self.step is not None: dot(candidate.path[self.step],'#fa774f',5)
-        if self.start is not None: dot(self.start,'#35d9bd',5)
+        if self.body:
+            def edge(p): return (p[0]*rw/self.model.width,p[1]*rh/self.model.height)
+            corners=[edge(p) for p in self.body.corners]
+            d.line(corners+[corners[0]],fill='#f2ad50',width=2)
+            d.line([edge(self.body.centre),edge(self.body.heading)],fill='#f2ad50',width=2)
+            for name,p in self.body.sensors:
+                x,y=edge(p); d.ellipse((x-3,y-3,x+3,y+3),fill='#2ce0cf' if name=='front' else '#ffd055')
+        if self.start is not None: dot(self.start,'#35d9bd',4)
         self.photo=ImageTk.PhotoImage(im,master=self.window); self.geometry=l,t,rw,rh
         self.canvas.delete('all'); self.canvas.create_image(l,t,anchor='nw',image=self.photo)
 
     def animate(self):
         c=self.selected()
-        if not c or self.busy: return
+        if not c or self.busy or self.live: return
         self.stop_animation(); self.step=0; self.advance()
 
     def advance(self):
@@ -123,4 +166,4 @@ class SurveyFrontierDialog:
 
     def close(self):
         self.stop_animation(); self.window.after_cancel(self.poll_id)
-        self.window.grab_release(); self.window.destroy()
+        self.window.destroy()

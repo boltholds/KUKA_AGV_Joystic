@@ -10,6 +10,7 @@ from live_slam import raster, RESOLUTION, cell
 
 MAX_CANDIDATES=6
 MIN_FRONTIER_M=.30
+SUPPORT_RADIUS_M=.10
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,7 @@ class Report:
     radius_cells: int
     status: str
     reachable_cells: int=0
+    thin_rejected: int=0
 
 
 def frozen_raster(snapshot):
@@ -59,6 +61,18 @@ def neighbors(i,w,h):
     if y+1<h: yield i+w
 
 
+def supported_boundary(free,adjacent,res):
+    """Local 2-D support: exclude ray-like stripes from frontier seeds only."""
+    radius=max(1,math.ceil(SUPPORT_RADIUS_M/res-1e-9))
+    k=2*radius+1
+    padded=np.pad(free.astype(np.int32),radius)
+    integral=np.pad(padded,((1,0),(1,0))).cumsum(0).cumsum(1)
+    counts=integral[k:,k:]-integral[:-k,k:]-integral[k:,:-k]+integral[:-k,:-k]
+    raw=free&adjacent
+    supported=raw&(counts>=math.ceil(k*k*.44))
+    return supported,int(raw.sum()-supported.sum())
+
+
 def plan(model,start):
     validate_raster(model)
     w,h,res=model.width,model.height,model.resolution
@@ -67,7 +81,8 @@ def plan(model,start):
     adjacent=np.zeros_like(free)
     adjacent[:-1,:]|=unknown[1:,:]; adjacent[1:,:]|=unknown[:-1,:]
     adjacent[:,:-1]|=unknown[:,1:]; adjacent[:,1:]|=unknown[:,:-1]
-    boundary=(free&adjacent).ravel(); labels=np.full(w*h,-1,dtype=np.int32)
+    supported,thin_rejected=supported_boundary(free,adjacent,res)
+    boundary=supported.ravel(); labels=np.full(w*h,-1,dtype=np.int32)
     clusters=[]; queue=deque(); minimum=max(2,math.ceil(MIN_FRONTIER_M/res))
     for i in np.flatnonzero(boundary):
         i=int(i)
@@ -86,7 +101,7 @@ def plan(model,start):
             idx=len(clusters); labels[group]=idx; clusters.append(tuple((k%w,k//w) for k in group))
     clusters=tuple(clusters)
     mask,radius=footprint_mask(model,np.ones_like(free),np.zeros_like(free))
-    def result(status,candidates=(),reachable=0): return Report(clusters,tuple(candidates),radius,status,reachable)
+    def result(status,candidates=(),reachable=0): return Report(clusters,tuple(candidates),radius,status,reachable,thin_rejected)
     if not clusters: return result('Нет достоверных границ исследования')
     if not inside(start,w,h) or not mask[start[1],start[0]]:
         return result('Старт не помещается в наблюдавшееся свободным пространство')

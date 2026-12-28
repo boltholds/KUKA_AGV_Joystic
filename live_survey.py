@@ -9,6 +9,7 @@ import time
 from lidar_protocol import EXTRINSICS, fresh
 from live_slam import IncrementalSLAM, raster
 from PIL import Image, ImageDraw
+from survey_geometry import geometry as body_geometry
 
 RES=.10
 MAX_CELLS=60000
@@ -215,7 +216,14 @@ def render(snapshot,width,height):
         path=[xy(p) for p in snapshot.get("slam_trail",())]
         if len(path)>1: draw.line(path,fill=(60,140,235),width=2)
         if path:
-            x,y=path[-1]; draw.ellipse((x-3,y-3,x+3,y+3),fill=(243,181,104))
+            body=body_geometry(image,origin,.05,snapshot["slam_trail"][-1])
+            def edge(p): return left+p[0]*rw/iw,top+p[1]*rh/ih
+            vertices=[edge(p) for p in body.corners]
+            draw.line(vertices+[vertices[0]],fill=(243,181,104),width=2)
+            draw.line([edge(body.centre),edge(body.heading)],fill=(243,181,104),width=2)
+            for name,p in body.sensors:
+                x,y=edge(p); draw.ellipse((x-2,y-2,x+2,y+2),fill=(70,220,205) if name=="front" else (243,181,104))
+            x,y=path[-1]; draw.ellipse((x-2,y-2,x+2,y+2),fill=(243,181,104))
         return f"P6\n{w} {h}\n255\n".encode()+canvas.tobytes()
     cells=snapshot["cells"]; trail=snapshot["trail"]
     coords=[(x*RES,y*RES) for x,y,n in cells]+[(p[0],p[1]) for p in trail]+[(0.,0.)]
