@@ -243,6 +243,7 @@ class App:
         map_menu.add_command(label="Картография — начать/остановить",command=self.toggle_survey)
         map_menu.add_command(label="Сохранить диагностическую карту…",command=self.save_survey)
         map_menu.add_command(label="Сохранить SLAM-растр (ZIP)…",command=self.save_slam_preview)
+        map_menu.add_command(label="SLAM — фронтиры и симуляция…",command=self.open_survey_frontiers)
         map_menu.add_command(label="Сохранить ключевые кадры JSONL…",command=self.save_survey_keyframes)
         map_menu.add_command(label="ICP — офлайн-коррекция…",command=self.open_icp_review)
         map_menu.add_command(label="Закрыть диагностическую карту",command=self.close_survey)
@@ -712,6 +713,20 @@ class App:
         self.view_snapshot=None
         self.survey_draw_at=0.
         self._map_key=None
+
+    def open_survey_frontiers(self):
+        if self.survey is None or self.real_session.busy or self.combined_armed:
+            messagebox.showinfo("SLAM","Нужна запись картографии и завершённая сессия управления.",parent=self.root); return
+        if not self.survey.stop_event.is_set() or self.survey.worker.is_alive():
+            messagebox.showinfo("SLAM","Остановите запись и дождитесь обработки графа.",parent=self.root); return
+        snapshot=self.survey.snapshot()
+        if not snapshot.get("occupancy"):
+            messagebox.showinfo("SLAM","Нет SLAM-растра.",parent=self.root); return
+        from survey_frontier_panel import SurveyFrontierDialog
+        try:
+            SurveyFrontierDialog(self.root,snapshot)
+        except ValueError as exc:
+            messagebox.showerror("SLAM",str(exc),parent=self.root)
 
     def save_slam_preview(self):
         if self.survey is None or self.real_session.busy or self.combined_armed:
