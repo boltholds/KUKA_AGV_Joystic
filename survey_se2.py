@@ -4,6 +4,7 @@ import math
 import numpy as np
 from exploration import PREVIEW_BUFFER_M
 from map_view import AGV_LENGTH_M, AGV_WIDTH_M
+from survey_zones import checked_mask, frontier_metrics
 from survey_frontier import (Candidate, Report, MAX_CANDIDATES, frontier_data,
                              frontier_distance, inside)
 
@@ -66,10 +67,15 @@ def turn_mask(free,res,yaw,delta):
     return allowed
 
 
-def plan_se2(model,start,yaw=0.,budget=MAX_STATES,*,excluded_clusters=(),require_translation=False):
+def plan_se2(model,start,yaw=0.,budget=MAX_STATES,*,excluded_clusters=(),require_translation=False,
+             priority=None,forbidden=None,rank_gain=False):
     excluded_clusters=frozenset(excluded_clusters)
-    free,labels,clusters,thin=frontier_data(model)
+    free,labels,clusters,thin=frontier_data(model,forbidden,priority)
     h,w=free.shape; res=model.resolution
+    denied=checked_mask(forbidden,free.shape)
+    preferred=checked_mask(priority,free.shape)&~denied
+    unknown=(np.frombuffer(model.pixels,dtype=np.uint8).reshape(h,w)==128)&~denied
+    metrics=frontier_metrics(clusters,unknown,preferred)
     k0=heading_index(yaw)
     nearest=k0*ANGLE; delta=(nearest-yaw+math.pi)%math.tau-math.pi
     def report(status,candidates=(),reached=0,expanded=0):
@@ -79,7 +85,7 @@ def plan_se2(model,start,yaw=0.,budget=MAX_STATES,*,excluded_clusters=(),require
     x,y=start
     initial=footprint(free,res,yaw)
     if not initial[y,x]:
-        return report('Старт: корпус с буфером пересекает неизвестное или занятое пространство')
+        return report('Старт: корпус с буфером пересекает запрещённую зону, неизвестное или занятое пространство')
     if abs(delta)>1e-8 and not turn_mask(free,res,yaw,delta)[y,x]:
         return report('Старт: не помещается начальный разворот до сетки углов')
     # Symmetric rectangle: opposite headings share collision masks.
@@ -116,7 +122,13 @@ def plan_se2(model,start,yaw=0.,budget=MAX_STATES,*,excluded_clusters=(),require
         if turns[k%4][yy,xx]: add(((k+1)%HEADINGS)*n+p,R*ANGLE)
         if turns[(k-1)%4][yy,xx]: add(((k-1)%HEADINGS)*n+p,R*ANGLE)
     reached=int(visited.sum()); candidates=[]
-    for tag,(_,cost,i) in sorted(best.items(),key=lambda z:(-len(clusters[z[0]])/(1+z[1][1]),z[1]))[:MAX_CANDIDATES]:
+    def rank(item):
+        tag,(_,cost,_)=item
+        priority_flag,gain=metrics[tag]
+        # Immediate unknown neighbours are only a rough information proxy.
+        reward=gain if rank_gain else len(clusters[tag])
+        return (not priority_flag,-reward/(1+cost),item[1])
+    for tag,(_,cost,i) in sorted(best.items(),key=rank)[:MAX_CANDIDATES]:
         poses=[]
         while i!=-1:
             k,p=divmod(i,n); yy,xx=divmod(p,w); poses.append((xx,yy,k*ANGLE))
@@ -126,7 +138,7 @@ def plan_se2(model,start,yaw=0.,budget=MAX_STATES,*,excluded_clusters=(),require
         path=tuple(p[:2] for p in poses)
         length=sum(res*math.hypot(b[0]-a[0],b[1]-a[1]) for a,b in zip(path,path[1:]))
         rotations=sum(a[:2]==b[:2] and a[2]!=b[2] for a,b in zip(poses,poses[1:]))
-        candidates.append(Candidate(tag,path[-1],path,length,len(clusters[tag])*res,tuple(poses),rotations))
+        candidates.append(Candidate(tag,path[-1],path,length,len(clusters[tag])*res,tuple(poses),rotations,*metrics[tag]))
     status=('Маршруты для симуляции' if candidates else 'Нет достижимых точек исследования')
     if heap: status+=' · лимит поиска, результат неполный'
     return report(status,candidates,reached,expanded)

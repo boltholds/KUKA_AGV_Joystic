@@ -7,6 +7,7 @@ from auto_mapping import Raster
 from exploration import MAX_PLAN_CELLS
 from guided_mapping import footprint_mask, _astar, MAX_EXPANSIONS, validate_raster
 from live_slam import raster, RESOLUTION, cell
+from survey_zones import checked_mask
 
 MAX_CANDIDATES=6
 MIN_FRONTIER_M=.30
@@ -22,6 +23,8 @@ class Candidate:
     frontier_m: float
     poses: tuple=()  # (pixel x, pixel y, world yaw in radians)
     turns: int=0
+    priority: bool=False
+    gain_cells: int=0
 
 
 @dataclass(frozen=True)
@@ -77,15 +80,22 @@ def supported_boundary(free,adjacent,res):
     return supported,int(raw.sum()-supported.sum())
 
 
-def frontier_data(model):
+def frontier_data(model,forbidden=None,priority=None):
     validate_raster(model)
     w,h,res=model.width,model.height,model.resolution
     pixels=np.frombuffer(model.pixels,dtype=np.uint8).reshape(h,w)
-    unknown=pixels==128; free=pixels==255
+    forbidden=checked_mask(forbidden,pixels.shape)
+    unknown=(pixels==128)&~forbidden; free=(pixels==255)&~forbidden
     adjacent=np.zeros_like(free)
     adjacent[:-1,:]|=unknown[1:,:]; adjacent[1:,:]|=unknown[:-1,:]
     adjacent[:,:-1]|=unknown[:,1:]; adjacent[:,1:]|=unknown[:,:-1]
     supported,thin_rejected=supported_boundary(free,adjacent,res)
+    priority=checked_mask(priority,pixels.shape)&~forbidden
+    priority_unknown=priority&unknown
+    priority_edge=priority.copy()
+    priority_edge[:-1,:]|=priority_unknown[1:,:]; priority_edge[1:,:]|=priority_unknown[:-1,:]
+    priority_edge[:,:-1]|=priority_unknown[:,1:]; priority_edge[:,1:]|=priority_unknown[:,:-1]
+    priority_edge=priority_edge.ravel()
     boundary=supported.ravel(); labels=np.full(w*h,-1,dtype=np.int32)
     clusters=[]; queue=deque(); minimum=max(2,math.ceil(MIN_FRONTIER_M/res))
     for i in np.flatnonzero(boundary):
@@ -99,7 +109,7 @@ def frontier_data(model):
             for yy in range(max(y-1,0),min(y+2,h)):
                 for xx in range(max(x-1,0),min(x+2,w)):
                     k=yy*w+xx
-                    if boundary[k] and labels[k]==-1:
+                    if boundary[k] and labels[k]==-1 and priority_edge[k]==priority_edge[i]:
                         labels[k]=-2; queue.append(k)
         if len(group)>=minimum:
             idx=len(clusters); labels[group]=idx; clusters.append(tuple((k%w,k//w) for k in group))
