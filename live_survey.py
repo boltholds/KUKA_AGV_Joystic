@@ -7,6 +7,8 @@ import threading
 import time
 
 from lidar_protocol import EXTRINSICS, fresh
+from live_slam import IncrementalSLAM, raster
+from PIL import Image, ImageDraw
 
 RES=.10
 MAX_CELLS=60000
@@ -23,6 +25,7 @@ def transform(x,y,pose):
 
 class Survey:
     def __init__(self):
+        self.slam=IncrementalSLAM()
         self.origin=None
         self.frame=None
         self.last_stamp=None
@@ -101,7 +104,9 @@ class Survey:
         self.last_stamp=stamp; self.last_pose=pose
         if not self.trail or math.dist(local[:2],self.trail[-1][:2])>=.05 or abs(local[2]-self.trail[-1][2])>=.05:
             self.trail.append(local)
-        self.reason="Накопление (одометрия, без SLAM-коррекции)"
+        self.slam.update(valid,local,stamp)
+        if self.slam.full: return self.freeze(self.slam.reason)
+        self.reason=self.slam.reason
         return True
 
     def capture_keyframe(self,raw,valid,pose,stamp):
@@ -119,7 +124,10 @@ class Survey:
     def snapshot(self):
         return dict(frames=self.frames, keyframes=len(self.keyframes), keyframes_truncated=self.keyframes_truncated, cells=tuple((x,y,n) for (x,y),n in self.votes.items()),
                     trail=tuple(self.trail), reason=self.reason, frozen=self.frozen,
-                    frame=self.frame, resolution=RES)
+                    frame=self.frame, resolution=RES, occupancy=self.slam.cells,
+                    slam_trail=tuple(self.slam.trail), slam_accepted=self.slam.accepted,
+                    slam_rejected=self.slam.rejected, slam_rms=self.slam.rms,
+                    occupancy_resolution=.05, loop_closure=False)
 
 class LiveSurvey:
     def __init__(self,reader):
@@ -180,6 +188,22 @@ def save_snapshot(path,snapshot):
 
 def render(snapshot,width,height):
     w=min(1000,max(10,int(width))); h=min(750,max(10,int(height)))
+    if snapshot.get("occupancy"):
+        image,origin=raster(snapshot["occupancy"])
+        ih,iw=image.shape
+        scale=min((w-8)/iw,(h-8)/ih)
+        rw,rh=max(1,int(iw*scale)),max(1,int(ih*scale))
+        pic=Image.fromarray(image).convert("RGB").resize((rw,rh),Image.Resampling.NEAREST)
+        canvas=Image.new("RGB",(w,h),(17,30,41)); left,top=(w-rw)//2,(h-rh)//2
+        canvas.paste(pic,(left,top))
+        draw=ImageDraw.Draw(canvas)
+        def xy(p):
+            return (left+(p[0]-origin[0])/.05*rw/iw,top+rh-(p[1]-origin[1])/.05*rh/ih)
+        path=[xy(p) for p in snapshot.get("slam_trail",())]
+        if len(path)>1: draw.line(path,fill=(60,140,235),width=2)
+        if path:
+            x,y=path[-1]; draw.ellipse((x-3,y-3,x+3,y+3),fill=(243,181,104))
+        return f"P6\n{w} {h}\n255\n".encode()+canvas.tobytes()
     cells=snapshot["cells"]; trail=snapshot["trail"]
     coords=[(x*RES,y*RES) for x,y,n in cells]+[(p[0],p[1]) for p in trail]+[(0.,0.)]
     xmin=min(p[0] for p in coords)-.4; xmax=max(p[0] for p in coords)+.4

@@ -242,6 +242,7 @@ class App:
         map_menu=tk.Menu(menu,tearoff=False)
         map_menu.add_command(label="Картография — начать/остановить",command=self.toggle_survey)
         map_menu.add_command(label="Сохранить диагностическую карту…",command=self.save_survey)
+        map_menu.add_command(label="Сохранить SLAM-растр (ZIP)…",command=self.save_slam_preview)
         map_menu.add_command(label="Сохранить ключевые кадры JSONL…",command=self.save_survey_keyframes)
         map_menu.add_command(label="ICP — офлайн-коррекция…",command=self.open_icp_review)
         map_menu.add_command(label="Закрыть диагностическую карту",command=self.close_survey)
@@ -711,6 +712,22 @@ class App:
         self.view_snapshot=None
         self.survey_draw_at=0.
         self._map_key=None
+
+    def save_slam_preview(self):
+        if self.survey is None or self.real_session.busy or self.combined_armed:
+            return
+        if not self.survey.stop_event.is_set() or self.survey.worker.is_alive():
+            messagebox.showinfo("SLAM","Сначала остановите запись.",parent=self.root); return
+        snapshot=self.survey.snapshot()
+        if not snapshot.get("occupancy"):
+            messagebox.showinfo("SLAM","Нет совмещённых сканов.",parent=self.root); return
+        path=filedialog.asksaveasfilename(parent=self.root,initialfile="survey.slam.zip",defaultextension=".zip",filetypes=[("SLAM preview ZIP","*.zip")])
+        if path:
+            from live_slam import save_preview
+            try:
+                save_preview(path,snapshot)
+            except (OSError,ValueError) as exc:
+                messagebox.showerror("SLAM",str(exc),parent=self.root)
 
     def save_survey_keyframes(self):
         if self.survey is None or self.real_session.busy or self.combined_armed:
@@ -1412,13 +1429,13 @@ class App:
             self.survey_draw_at=now
             snapshot=self.survey.snapshot()
             if self.survey.stop_event.is_set(): self.survey_button.configure(text="Картография")
-            set_changed(self.map_status,f"{snapshot['reason']} · {snapshot['frames']} кадров · {len(snapshot['cells'])} ячеек · {snapshot.get('keyframes',0)} ключевых"+(" (лимит)" if snapshot.get("keyframes_truncated") else ""))
-            set_changed(self.map_hint,"Диагностическая карта 10 см · серый — редкие отражения · неизвестное пространство не свободно")
+            set_changed(self.map_hint,"Растр 5 см · чёрный: занято · белый: наблюдалось свободным · серый: неизвестно" if snapshot.get("occupancy") else "Нет растра ICP · предварительные одометрические отражения 10 см")
+            set_changed(self.map_status,f"{snapshot['reason']} · ICP принято {snapshot.get('slam_accepted',0)} / отклонено {snapshot.get('slam_rejected',0)} · {len(snapshot.get('occupancy',()))} ячеек · {snapshot['frames']} кадров · {snapshot.get('keyframes',0)} ключевых"+(" (лимит)" if snapshot.get("keyframes_truncated") else ""))
             from live_survey import render
             self.preview_image=tk.PhotoImage(master=self.root,data=render(snapshot,W,H),format="PPM")
             c.delete("all")
             c.create_image(W/2,H/2,image=self.preview_image)
-            c.create_text(12,12,anchor="nw",fill="#f3b568",text="КАРТОГРАФИЯ · ОДОМЕТРИЯ · НЕ ДЛЯ НАВИГАЦИИ")
+            c.create_text(12,12,anchor="nw",fill="#f3b568",text="КАРТОГРАФИЯ · SLAM PREVIEW · НЕ ДЛЯ НАВИГАЦИИ")
             return
         state=self.map_state
         pose=self.shadow.mapped_pose(now)
