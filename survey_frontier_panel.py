@@ -12,7 +12,7 @@ from survey_se2 import plan_se2, ANGLE
 from map_view import AGV_LENGTH_M, AGV_WIDTH_M
 from survey_geometry import geometry as body_geometry
 from survey_zones import rectangle, masks, MAX_ZONES
-from survey_trajectory import segments, route_stats, arrow_samples, Playback
+from survey_trajectory import segments, route_stats, arrow_samples, Playback, DockPreview, same_pose
 
 
 class SurveyFrontierDialog:
@@ -21,7 +21,7 @@ class SurveyFrontierDialog:
         self.refresh_at=time.monotonic()+2.
         self.zones=[]; self.drag=None
         self.load_snapshot(snapshot)
-        self.report=None; self.busy=False; self.playback=None; self.frame=None
+        self.report=None; self.busy=False; self.playback=None; self.frame=None; self.mission=None
         self.events=queue.Queue(); self.window=tk.Toplevel(parent)
         self.window.title('SLAM — SE(2): границы и симуляция')
         self.window.geometry('1000x720'); self.window.minsize(620,450)
@@ -44,10 +44,16 @@ class SurveyFrontierDialog:
             b.pack(side='left',padx=(0,8)); self.zone_controls.append(b)
         self.undo_zone=ttk.Button(zonebar,text='Отменить зону',command=self.remove_zone); self.undo_zone.pack(side='left',padx=4)
         self.clear_zones=ttk.Button(zonebar,text='Очистить зоны',command=self.remove_all_zones); self.clear_zones.pack(side='left')
+        dockbar=ttk.Frame(self.window,padding=(8,0,8,2)); dockbar.pack(fill='x')
+        self.dock_mode=tk.BooleanVar(value=False)
+        self.dock_check=ttk.Checkbutton(dockbar,text='Старт с зарядки (условно)',variable=self.dock_mode,command=self.select)
+        self.dock_check.pack(side='left')
+        self.handoff_button=ttk.Button(dockbar,text='Условно перенести к выходу',command=self.confirm_handoff,state='disabled')
+        self.handoff_button.pack(side='left',padx=8)
         self.status=tk.StringVar(value='')
         ttk.Label(self.window,textvariable=self.status,wraplength=900,padding=8).pack(fill='x')
         self.route_info=tk.StringVar(value='')
-        ttk.Label(self.window,textvariable=self.route_info,padding=(8,0,8,4)).pack(fill='x')
+        ttk.Label(self.window,textvariable=self.route_info,wraplength=900,padding=(8,0,8,4)).pack(fill='x')
         self.canvas=tk.Canvas(self.window,bg='#111e29',highlightthickness=0); self.canvas.pack(fill='both',expand=True)
         self.canvas.bind('<Configure>',lambda e:self.draw()); self.canvas.bind('<Button-1>',self.click)
         self.canvas.bind('<B1-Motion>',self.drag_move); self.canvas.bind('<ButtonRelease-1>',self.drag_end)
@@ -141,6 +147,7 @@ class SurveyFrontierDialog:
 
     def update_zone_controls(self):
         ok=self.editable()
+        self.dock_check.configure(state='normal' if ok and self.recorded_start is not None else 'disabled')
         for b in self.zone_controls: b.configure(state='normal' if ok else 'disabled')
         for b in (self.undo_zone,self.clear_zones):
             b.configure(state='normal' if ok and self.zones else 'disabled')
@@ -206,6 +213,12 @@ class SurveyFrontierDialog:
         if self.virtual and not self.live and not self.busy and not self.invalid:
             self.yaw=self.heading_choice.current()*ANGLE; self.compute()
 
+    def dock_enabled(self):
+        return self.dock_mode.get() and not self.live and not self.invalid and self.recorded_start is not None
+
+    def dock_gap(self,poses):
+        return self.dock_enabled() and not same_pose((*self.recorded_start,self.recorded_yaw),poses[0])
+
     def draw(self):
         w,h=self.canvas.winfo_width(),self.canvas.winfo_height()
         if w<10 or h<10: return
@@ -251,7 +264,7 @@ class SurveyFrontierDialog:
             self.draw_trajectory(candidate,screen,rw,rh)
         elif self.start is not None:
             self.map_label(screen(self.start),'СТАРТ','#35d9bd',-1)
-            self.route_info.set('Нет выбранной траектории')
+            self.route_info.set('Зарядка: нет маршрута с записанной позы. Выберите условный выход в наблюдавшейся свободной области.' if self.dock_enabled() else 'Нет выбранной траектории')
         else:
             self.route_info.set('')
         self.draw_draft()
@@ -272,6 +285,11 @@ class SurveyFrontierDialog:
         poses=candidate.poses; canvas=self.canvas
         parts=segments(poses)
         palette={'forward':'#1675e8','reverse':'#a44ae7'}
+        gap=self.dock_gap(poses)
+        if gap:
+            dock=screen(self.recorded_start); exit_point=screen(poses[0])
+            canvas.create_line(*dock,*exit_point,fill='#f2ad50',width=2,dash=(5,6))
+            self.map_label(((dock[0]+exit_point[0])/2,(dock[1]+exit_point[1])/2),'РАЗРЫВ · НЕТ ПУТИ','#f2ad50',-1)
         # Display exactly the existing path, not a smoothed/shortcut route.
         for part in parts:
             if part.kind not in palette: continue
@@ -279,7 +297,7 @@ class SurveyFrontierDialog:
             coords=[v for p in pts for v in p]
             canvas.create_line(*coords,fill='#132433',width=8,capstyle='round',joinstyle='round')
             canvas.create_line(*coords,fill=palette[part.kind],width=5,capstyle='round',joinstyle='round')
-        if self.frame is not None:
+        if self.frame is not None and not (self.mission and self.mission.waiting):
             pts=[screen(p) for p in poses[:self.frame.segment+1]]+[screen(self.frame.pose)]
             if len(pts)>1:
                 canvas.create_line(*[v for p in pts for v in p],fill='#169877',width=3,capstyle='round')
@@ -297,9 +315,12 @@ class SurveyFrontierDialog:
         start,goal=screen(poses[0]),screen(poses[-1])
         for (x,y),color in ((start,'#35d9bd'),(goal,'#ffd055')):
             canvas.create_oval(x-6,y-6,x+6,y+6,outline='#14212e',fill=color,width=2)
-        self.map_label(start,'СТАРТ (УСЛ.)' if self.virtual else 'СТАРТ SLAM','#35d9bd',-1)
+        start_label='ВЫХОД (УСЛ.)' if gap else ('ЗАРЯДКА (УСЛ.)' if self.dock_enabled() else ('СТАРТ (УСЛ.)' if self.virtual else 'СТАРТ SLAM'))
+        self.map_label(start,start_label,'#35d9bd',-1)
         self.map_label(goal,'ЦЕЛЬ','#ffd055',1)
-        if self.virtual and self.recorded_start is not None and math.dist(screen(self.recorded_start),start)>20:
+        if gap:
+            self.map_label(screen(self.recorded_start),'ЗАРЯДКА (УСЛ.)','#f2ad50',1)
+        elif self.virtual and not self.dock_enabled() and self.recorded_start is not None and math.dist(screen(self.recorded_start),start)>20:
             self.map_label(screen(self.recorded_start),'ПОЗА ЗАПИСИ','#f2ad50',1)
         forward,reverse,angle=route_stats(parts,self.model.resolution)
         suffix=''
@@ -314,6 +335,9 @@ class SurveyFrontierDialog:
             canvas.create_line(cx,cy,*p(a,0),fill='#52e5b3',width=3,arrow='last')
             suffix=f' · Воспроизведение {self.frame.progress*100:.0f}% · угол {math.degrees(yaw)%360:.1f}°'
             if self.frame.finished: suffix+=' · цель достигнута в симуляции'
+            if self.mission and self.mission.waiting: suffix=' · ожидание условного переноса; движения нет'
+        if gap:
+            suffix+=' · распарковка не рассчитана; пунктир — разрыв, не маршрут'
         self.route_info.set(f'Вперёд {forward:.2f} м · назад {reverse:.2f} м · суммарный разворот {angle:.0f}°'+suffix)
 
     def draw_pose(self,d,xy,pose,rw,rh,color):
@@ -333,16 +357,34 @@ class SurveyFrontierDialog:
         if a[:2]!=self.start or abs((a[2]-self.yaw+math.pi)%math.tau-math.pi)>1e-8:
             self.status.set('Траектория не соответствует выбранному старту; пересчитайте маршрут.'); return
         self.stop_animation()
-        self.playback=Playback(c.poses,self.model.resolution)
-        self.frame=self.playback.at(0)
+        if self.dock_enabled():
+            self.mission=DockPreview((*self.recorded_start,self.recorded_yaw),c.poses,self.model.resolution)
+            self.playback=self.mission.playback
+            self.frame=self.mission.at(0)
+        else:
+            self.playback=Playback(c.poses,self.model.resolution)
+            self.frame=self.playback.at(0)
         self.stop_sim.configure(state='normal')
+        if self.mission and self.mission.waiting:
+            self.handoff_button.configure(state='normal')
+            self.draw()
+            return
+        self.begin_playback()
+
+    def confirm_handoff(self):
+        if not self.mission or not self.mission.waiting or not self.editable(): return
+        self.frame=self.mission.handoff()
+        self.handoff_button.configure(state='disabled')
+        self.begin_playback()
+
+    def begin_playback(self):
         self.draw()
         self.play_started=time.monotonic()
         self.animation_id=self.window.after(40,self.advance)
 
     def advance(self):
         self.animation_id=None
-        if self.playback is None: return
+        if self.playback is None or (self.mission and self.mission.waiting): return
         self.frame=self.playback.at(time.monotonic()-self.play_started)
         self.draw()
         if not self.frame.finished:
@@ -353,7 +395,8 @@ class SurveyFrontierDialog:
     def stop_animation(self):
         if self.animation_id is not None:
             self.window.after_cancel(self.animation_id); self.animation_id=None
-        self.playback=None; self.frame=None
+        self.playback=None; self.frame=None; self.mission=None
+        self.handoff_button.configure(state='disabled')
         self.stop_sim.configure(state='disabled')
 
     def cancel_playback(self):

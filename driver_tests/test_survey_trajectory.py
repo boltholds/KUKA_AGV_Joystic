@@ -89,7 +89,8 @@ class PreviewIntegrationTests(unittest.TestCase):
         d.start=(4,9); d.yaw=math.pi/2
         d.selected=lambda:SimpleNamespace(poses=((4,9,math.pi/2),(4,8,math.pi/2)))
         d.model=SimpleNamespace(resolution=.05)
-        d.animation_id=None; d.stop_sim=Mock(); d.window=Mock()
+        d.animation_id=None; d.stop_sim=Mock(); d.window=Mock(); d.handoff_button=Mock()
+        d.dock_mode=Mock(); d.dock_mode.get.return_value=False
         d.draw=Mock(); d.status=Mock()
         d.animate()
         self.assertEqual(d.frame.pose,(4,9,math.pi/2))
@@ -99,3 +100,52 @@ class PreviewIntegrationTests(unittest.TestCase):
         d.animate()
         self.assertIsNone(d.playback)
         d.status.set.assert_called_once()
+
+    def test_dock_preview_waits_without_interpolating_unknown_gap(self):
+        from survey_trajectory import DockPreview
+        dock=(2,9,.2)
+        route=((10,9,0.),(11,9,0.))
+        mission=DockPreview(dock,route,.05)
+        self.assertTrue(mission.waiting)
+        self.assertEqual(mission.at(0).pose,dock)
+        self.assertEqual(mission.at(1e6).pose,dock)
+        self.assertFalse(mission.at(1e6).finished)
+        self.assertEqual(mission.handoff().pose,route[0])
+        self.assertEqual(mission.at(1e6).pose,route[-1])
+        self.assertEqual(mission.playback.poses,route)
+        with self.assertRaises(ValueError): mission.handoff()
+
+    def test_dock_preview_direct_when_pose_matches(self):
+        from survey_trajectory import DockPreview
+        route=((10,9,0.),(11,9,0.))
+        mission=DockPreview((10,9,math.tau),route,.05)
+        self.assertFalse(mission.waiting)
+        self.assertEqual(mission.at(0).pose,route[0])
+        self.assertTrue(mission.at(1e6).finished)
+        self.assertTrue(DockPreview((10,9,math.pi/2),route,.05).waiting)
+
+    def test_dialog_dock_wait_requires_explicit_handoff(self):
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        from survey_frontier_panel import SurveyFrontierDialog
+        d=SurveyFrontierDialog.__new__(SurveyFrontierDialog)
+        d.busy=d.live=d.invalid=False
+        d.start=(10,9); d.yaw=0.
+        d.recorded_start=(2,9); d.recorded_yaw=.2
+        d.selected=lambda:SimpleNamespace(poses=((10,9,0.),(11,9,0.)))
+        d.model=SimpleNamespace(resolution=.05)
+        d.animation_id=None; d.stop_sim=Mock(); d.window=Mock(); d.handoff_button=Mock()
+        d.dock_mode=Mock(); d.dock_mode.get.return_value=True
+        d.draw=Mock(); d.status=Mock()
+        d.animate()
+        self.assertEqual(d.frame.pose,(2,9,.2))
+        d.advance()
+        self.assertEqual(d.frame.pose,(2,9,.2))
+        d.window.after.assert_not_called()
+        d.confirm_handoff()
+        self.assertEqual(d.frame.pose,(10,9,0.))
+        d.window.after.assert_called_once()
+        d.cancel_playback()
+        self.assertIsNone(d.mission)
+        d.confirm_handoff()
+        d.window.after.assert_called_once()

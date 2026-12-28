@@ -99,3 +99,27 @@ class Playback:
         delta=(b[2]-a[2]+math.pi)%math.tau-math.pi
         return Frame((a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+delta*t),
                      i,elapsed/self.duration,False)
+
+def same_pose(a,b):
+    return a[:2]==b[:2] and abs((a[2]-b[2]+math.pi)%math.tau-math.pi)<1e-8
+
+
+class DockPreview:
+    """Offline mission: an unknown dock departure is never a motion primitive."""
+    def __init__(self,recorded_pose,poses,resolution):
+        if len(recorded_pose)!=3 or not all(math.isfinite(v) for v in recorded_pose):
+            raise ValueError('Некорректная поза зарядки')
+        self.recorded_pose=tuple(recorded_pose)
+        self.playback=Playback(poses,resolution)
+        self.waiting=not same_pose(self.recorded_pose,self.playback.poses[0])
+
+    def at(self,elapsed):
+        if self.waiting:
+            return Frame(self.recorded_pose,0,0.,False)
+        return self.playback.at(elapsed)
+
+    def handoff(self):
+        if not self.waiting:
+            raise ValueError('Нет ожидающего условного перехода')
+        self.waiting=False
+        return self.at(0)
