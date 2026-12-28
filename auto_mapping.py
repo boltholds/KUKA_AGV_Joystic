@@ -42,6 +42,22 @@ def ray_cells(a,b):
         if e>=dy: err+=dy; x+=sx
         if e<=dx: err+=dx; y+=sy
 
+def observe(truth, observed, position):
+    w,h=truth.width,truth.height
+    x,y=position
+    count=0
+    for deg in range(360):
+        a=math.radians(deg)
+        goal=(x+round(22*math.cos(a)),y+round(22*math.sin(a)))
+        for xx,yy in ray_cells(position,goal):
+            if not (0<=xx<w and 0<=yy<h): break
+            i=yy*w+xx
+            value=truth.pixels[i]
+            if observed[i]==128:
+                observed[i]=value; count+=1
+            if value==0: break
+    return count
+
 class Simulation:
     def __init__(self):
         self.truth,self.position=scenario()
@@ -61,19 +77,7 @@ class Simulation:
     def observed_percent(self):
         return 100*(len(self.observed)-self.observed.count(128))/len(self.observed)
     def scan(self):
-        w,h=self.truth.width,self.truth.height
-        x,y=self.position
-        count=0
-        for deg in range(360):
-            a=math.radians(deg)
-            goal=(x+round(22*math.cos(a)),y+round(22*math.sin(a)))
-            for xx,yy in ray_cells(self.position,goal):
-                if not (0<=xx<w and 0<=yy<h): break
-                i=yy*w+xx
-                value=self.truth.pixels[i]
-                if self.observed[i]==128:
-                    self.observed[i]=value; count+=1
-                if value==0: break
+        count=observe(self.truth,self.observed,self.position)
         if count: self.excluded.clear()
         return count
     def step(self):

@@ -66,7 +66,8 @@ def turn_mask(free,res,yaw,delta):
     return allowed
 
 
-def plan_se2(model,start,yaw=0.,budget=MAX_STATES):
+def plan_se2(model,start,yaw=0.,budget=MAX_STATES,*,excluded_clusters=(),require_translation=False):
+    excluded_clusters=frozenset(excluded_clusters)
     free,labels,clusters,thin=frontier_data(model)
     h,w=free.shape; res=model.resolution
     k0=heading_index(yaw)
@@ -98,7 +99,7 @@ def plan_se2(model,start,yaw=0.,budget=MAX_STATES):
         k,p=divmod(i,n); yy,xx=divmod(p,w)
         expanded+=1; visited[p]=True
         tag=int(owner[p])
-        if tag>=0:
+        if tag>=0 and tag not in excluded_clusters and (not require_translation or p!=src%n):
             key=(int(distance[p]),cost,i)
             if tag not in best or key<best[tag]: best[tag]=key
         def add(j,weight):

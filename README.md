@@ -300,14 +300,27 @@ validation are still necessary. No ROS/MQTT commands or map registration.
 
 ## Auto Mapping simulation
 
-Map → Auto Mapping (simulation) opens a deterministic synthetic two-room map,
-with ray-cast observations, known-free footprint erosion, frontier candidates,
-replanning, trace, start/pause/step/reset and coverage of the raster. No commands
-or navigation targets are published; it does not operate the real robot and does
-not certify free space, braking, sensor coverage or safety. Unreachable unknown
-cells may remain. PlanningStatus is an optional read-only ROS telemetry stream;
-missing/stale records are shown as such. Reported status codes are diagnostic
-only. Live mapping and manual control remain independent existing windows.
+Map → Auto Mapping (SE2 simulation) opens the deterministic synthetic
+two-room scenario (0.2 m cells). The planner receives only observed cells
+and an ideal simulated pose. An ideal centre-mounted 360-degree ray sensor
+reveals true cells until an obstacle or its approximately 4.4 m range;
+this is not the physical dual-LiDAR configuration or an ICP simulation.
+
+Find a target, optionally choose another proposal, and confirm the route.
+Each confirmed SE(2) primitive is checked against the observed raster and
+followed by a synthetic scan. The oriented body, trace, candidate route,
+frontiers, coverage and newly observed cells are displayed. At the end of
+the route a new plan is proposed automatically, but requires fresh operator
+confirmation. Pause, resume and single-step affect only confirmed virtual
+motion. An unproductive frontier is excluded until new observations change
+the raster. Limits: 100 planning attempts and 10,000 recorded poses.
+Termination with no candidates does not imply full coverage.
+
+No commands or navigation targets are published, no real map is opened
+or edited by this simulator. It does not certify real free space, braking,
+sensor coverage or safety. PlanningStatus is optional read-only telemetry;
+missing/stale records are shown as such. Live mapping and manual control
+remain independent existing windows.
 
 ## Live SLAM exploration (preview)
 
@@ -628,7 +641,7 @@ PGM и JSON происхождения с началом координат и �
 Симуляция проигрывает ориентированный контур, включая развороты, по
 выбранному пути, не имитирует новые сканы и не обновляет карту.
 Для многошагового исследования синтетических помещений остаётся
-существующий Map → Auto Mapping (simulation). Маршруты не экспортируются
+существующий Map → Auto Mapping (SE2 simulation). Маршруты не экспортируются
 в управление и не разрешают движение; защитные поля и реальная
 проходимость не проверяются.
 

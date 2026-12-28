@@ -250,7 +250,7 @@ class App:
         map_menu.add_separator()
         map_menu.add_command(label="Mapping control…",command=self.open_mapping)
         map_menu.add_command(label="Real Mapping — диагностика…",command=self.open_readiness)
-        map_menu.add_command(label="Auto Mapping (simulation)…",command=self.open_auto_mapping)
+        map_menu.add_command(label="Auto Mapping (SE2 simulation)…",command=self.open_auto_mapping)
         map_menu.add_command(label="Live SLAM exploration (preview)…",command=self.open_live_exploration)
         map_menu.add_command(label="Save NNG samples…",command=self.save_nng_samples)
         map_menu.add_separator()
