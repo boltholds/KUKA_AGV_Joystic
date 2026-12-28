@@ -127,7 +127,10 @@ class Survey:
                     frame=self.frame, resolution=RES, occupancy=self.slam.cells,
                     slam_trail=tuple(self.slam.trail), slam_accepted=self.slam.accepted,
                     slam_rejected=self.slam.rejected, slam_rms=self.slam.rms,
-                    occupancy_resolution=.05, loop_closure=False)
+                    occupancy_resolution=.05, loop_closure=self.slam.loop_applied,
+                    loop_constraints=self.slam.graph.loops, graph_nodes=len(self.slam.graph.poses),
+                    loop_attempts=self.slam.graph.attempts, loop_truncated=self.slam.graph.truncated,
+                    loop_result=self.slam.loop_result)
 
 class LiveSurvey:
     def __init__(self,reader):
@@ -164,7 +167,17 @@ class LiveSurvey:
             self.model.freeze("Ошибка данных: "+str(exc))
         finally:
             self.stop_event.set()
-            if not self.model.frozen: self.model.freeze("Запись остановлена")
+            normal=not self.model.frozen
+            if normal:
+                self.model.freeze("Запись остановлена")
+                if self.model.slam.graph.loops and not self.model.slam.graph.truncated:
+                    self.model.reason="Оптимизация графа поз…"
+                    with self.lock: self.latest=self.model.snapshot()
+                try:
+                    self.model.slam.finalize()
+                except Exception as exc:
+                    self.model.slam.loop_result="Оптимизация не выполнена: "+str(exc)
+                self.model.reason=self.model.slam.loop_result
             with self.lock: self.latest=self.model.snapshot()
 
     def save_keyframes(self,path):

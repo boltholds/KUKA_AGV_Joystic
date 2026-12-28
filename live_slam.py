@@ -7,6 +7,7 @@ import zipfile
 import numpy as np
 from icp_review import align, apply, _geometry, _thin, MAX_POINTS, MAX_REF
 from lidar_protocol import EXTRINSICS
+from pose_graph import PoseGraph, compose
 
 RESOLUTION = .05
 MAX_RADIUS = 50.
@@ -86,6 +87,9 @@ def beams_from_scans(scans):
 class IncrementalSLAM:
     def __init__(self):
         self.grid = Occupancy()
+        self.graph = PoseGraph()
+        self.loop_applied = False
+        self.loop_result = "Ожидание повторного посещения"
         self.reference = deque(maxlen=4)
         self.angle = 0.
         self.shift = np.zeros(2)
@@ -100,6 +104,7 @@ class IncrementalSLAM:
 
     def update(self, scans, odom, stamp):
         # Mapping cadence is independent of the motion command loop.
+        if self.loop_applied: return False
         if self.last_stamp is not None and stamp-self.last_stamp < 350:
             return False
         self.last_stamp = stamp
@@ -126,10 +131,36 @@ class IncrementalSLAM:
         self.pose = (float(corrected[0]),float(corrected[1]),float(yaw+da))
         self.reference.append(_thin(world[:,1,:],MAX_POINTS))
         self.trail.append(self.pose)
+        self.graph.record(self.pose,beams)
         self.accepted += 1
         self.rms = rms
         self.cells = self.grid.snapshot()
         self.reason = 'SLAM: ICP + растр' if rms is not None else 'SLAM: первый кадр'
+        return True
+
+    def finalize(self):
+        """One final graph optimization and full replay, never partial mutation."""
+        if self.loop_applied: return True
+        if self.graph.truncated:
+            self.loop_result="Лимит истории: без глобальной коррекции"; return False
+        if not self.graph.loops:
+            self.loop_result="Нет подтверждённых петель"; return False
+        poses=self.graph.refine()
+        if poses is None:
+            self.loop_result="Граф отклонён: исходный растр сохранён"; return False
+        grid=Occupancy(); trail=[]
+        for idx,rel,beams in self.graph.observations:
+            pose=compose(poses[idx],rel)
+            if math.hypot(*pose[:2])>MAX_RADIUS:
+                self.loop_result="Лимит области: исходный растр сохранён"; return False
+            world=apply(beams.reshape(-1,2),pose[2],pose[:2]).reshape(-1,2,2)
+            if not grid.integrate(world):
+                self.loop_result="Лимит растра: исходный растр сохранён"; return False
+            trail.append(tuple(map(float,pose)))
+        if not trail or len(trail)!=self.accepted:
+            self.loop_result="Неполная история: исходный растр сохранён"; return False
+        self.grid=grid; self.cells=grid.snapshot(); self.trail=trail; self.pose=trail[-1]
+        self.loop_applied=True; self.loop_result="Граф оптимизирован, растр перестроен"
         return True
 
 
@@ -152,7 +183,10 @@ def save_preview(path,snapshot):
           'resolution':RESOLUTION,'origin':list(origin),'width':w,'height':h,
           'encoding':{'occupied':0,'unknown':128,'free_observed':255},
           'frame':'initial_odom_local','accepted':snapshot['slam_accepted'],
-          'rejected':snapshot['slam_rejected'],'loop_closure':False}
+          'rejected':snapshot['slam_rejected'],'loop_closure':bool(snapshot.get('loop_closure')),
+          'loop_constraints':snapshot.get('loop_constraints',0),
+          'graph_nodes':snapshot.get('graph_nodes',0),
+          'loop_result':snapshot.get('loop_result','not recorded')}
     with zipfile.ZipFile(path,'x',compression=zipfile.ZIP_DEFLATED) as z:
         z.writestr('preview.pgm',f'P5\n{w} {h}\n255\n'.encode()+image.tobytes())
         z.writestr('provenance.json',json.dumps(meta,indent=2,allow_nan=False))

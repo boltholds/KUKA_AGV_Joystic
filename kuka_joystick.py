@@ -1430,7 +1430,7 @@ class App:
             snapshot=self.survey.snapshot()
             if self.survey.stop_event.is_set(): self.survey_button.configure(text="Картография")
             set_changed(self.map_hint,"Растр 5 см · чёрный: занято · белый: наблюдалось свободным · серый: неизвестно" if snapshot.get("occupancy") else "Нет растра ICP · предварительные одометрические отражения 10 см")
-            set_changed(self.map_status,f"{snapshot['reason']} · ICP принято {snapshot.get('slam_accepted',0)} / отклонено {snapshot.get('slam_rejected',0)} · {len(snapshot.get('occupancy',()))} ячеек · {snapshot['frames']} кадров · {snapshot.get('keyframes',0)} ключевых"+(" (лимит)" if snapshot.get("keyframes_truncated") else ""))
+            set_changed(self.map_status,f"{snapshot['reason']} · ICP принято {snapshot.get('slam_accepted',0)} / отклонено {snapshot.get('slam_rejected',0)} · {len(snapshot.get('occupancy',()))} ячеек · граф {snapshot.get('graph_nodes',0)} / петель {snapshot.get('loop_constraints',0)} · {snapshot['frames']} кадров · {snapshot.get('keyframes',0)} ключевых"+(" (лимит)" if snapshot.get("keyframes_truncated") or snapshot.get("loop_truncated") else ""))
             from live_survey import render
             self.preview_image=tk.PhotoImage(master=self.root,data=render(snapshot,W,H),format="PPM")
             c.delete("all")
